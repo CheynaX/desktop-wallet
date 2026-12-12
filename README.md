@@ -51,6 +51,8 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
+Keep the original download names. Check that your installer is listed as `OK`. If you downloaded all six installers, run `sha256sum -c SHA256SUMS` to check every file.
+
 > **Linux notes:** The Linux builds require glibc 2.39 or newer. The `.deb` installer enforces this requirement. The `.deb` and `.rpm` packages install a desktop entry that sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for WebKitGTK compatibility. When launching the `.AppImage` directly on systems with DMA-BUF issues or without FUSE, run:
 > ```sh
 > WEBKIT_DISABLE_DMABUF_RENDERER=1 APPIMAGE_EXTRACT_AND_RUN=1 ./IceRoot.Wallet_*.AppImage

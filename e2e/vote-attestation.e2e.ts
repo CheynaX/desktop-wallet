@@ -68,15 +68,28 @@ test("vote flags missing attestations, preserves other picks and names a validat
   await review.click();
   await expect(sign).toBeDisabled();
   await expect(warning).toBeVisible();
+  const ring = page.locator(".vote-review .split-chart");
+  const slices = ring.locator("circle[stroke-dasharray]");
+  const shares = page.getByRole("region", { name: "Validator shares and addresses" });
+  await expect(ring).toBeVisible();
+  await expect(slices).toHaveCount(3);
+  await page.getByRole("button", { name: "View all 3 validators" }).click();
+  const flagged = shares.getByRole("listitem").filter({ hasText: "alder" });
+  await expect(flagged).toContainText("No attestation");
+  await expect(flagged).toContainText(alder.address);
+  await expect(sign).toBeDisabled();
   await remove.click();
   await expect(pick("alder")).not.toBeChecked();
   await expect(pick("birch")).toBeChecked();
   await expect(pick("cedar")).toBeChecked();
   await review.click();
+  await expect(slices).toHaveCount(2);
   await page.getByRole("button", { name: "View all 2 validators" }).click();
-  const shares = page.getByRole("region", { name: "Validator shares and addresses" });
   await expect(shares.getByRole("listitem")).toContainText(["birch", "cedar"]);
   await expect(shares.getByText("5000 basis points")).toHaveCount(2);
+  await shares.getByRole("listitem").filter({ hasText: "birch" }).hover();
+  await expect(ring).toContainText("birch");
+  await expect(ring).toContainText("50%");
   expect((await bridgeCalls(page)).some(call => call.command.endsWith("id_draft_sign"))).toBe(false);
 
   // On a short window an expanded review can leave the warning above the visible area.
@@ -93,6 +106,8 @@ test("vote flags missing attestations, preserves other picks and names a validat
   expect(commands.filter(name => name.endsWith("id_signed_submit"))).toHaveLength(1);
   expect(commands).toContain("plugin:iceroot|id_signed_release");
   await review.click();
+  await expect(slices).toHaveCount(1);
+  await expect(page.locator(".vote-review .vote-stat").first()).toContainText("100%");
   expect(await bridgeSent(page)).toEqual([]);
   await sign.click();
   await expect.poll(() => bridgeSent(page)).toEqual([

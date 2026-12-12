@@ -3,21 +3,27 @@
 //   write   --platform <macos|windows|linux> --out <dir> [--identity <text>] [--fingerprint <hex>] [--commit <sha>] <file>...
 //   combine --out <dir> <platform dir>...
 //
-// `write` hashes the named files, which must lie directly in <dir>, and writes `SHA256SUMS` (the GNU
-// format `<hash>  <name>`, sorted by name, checked by `sha256sum -c`, `shasum -a 256 -c` and
-// `Get-FileHash`) and `release-manifest.json` there: the version from the Tauri configuration, the
-// commit, each file's size and hash, the signing identity the signature check read from the signed
-// file, and for Linux the fingerprint of the GPG key that signs `SHA256SUMS`. `combine` joins the
-// manifests of the per-platform folders into one `SHA256SUMS` and one `release-manifest.json` in <dir>,
-// after checking every file against its own manifest. Neither signs, uploads or publishes anything,
-// and neither reads a secret: the commit comes from GITHUB_SHA or `--commit`.
+// `write` hashes the staged files directly in <dir> and replaces spaces in their names with dots.
+// It writes SHA256SUMS in GNU format, sorted by name. The accompanying release-manifest.json
+// records the Tauri version, commit, file sizes and hashes, the signing identity read from the
+// signed file and the Linux GPG fingerprint. `combine` checks each file against its platform
+// manifest before writing the combined checksums and manifest with the same download names.
+// Neither command signs or uploads files. The commit comes from GITHUB_SHA or `--commit`.
 import { createHash } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const PLATFORMS = ['macos', 'windows', 'linux'];
-const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._ +@()-]*$/;
+
+// GitHub replaces spaces on upload. Use the download name for both manifests and every signature.
+function assetName(source) {
+  const name = source.replaceAll(' ', '.');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.endsWith('.') || name === 'SHA256SUMS' || name === 'release-manifest.json') {
+    refuse(`${source} is not a name this release may list.`);
+  }
+  return name;
+}
 
 /** The SHA-256 of a file, as lowercase hex. */
 export function sha256File(path) {
@@ -44,10 +50,11 @@ export function sumsText(entries) {
 export function entriesOf(dir, files) {
   if (files.length === 0) refuse('No files to hash.');
   const seen = new Set();
-  return files.map((file) => {
-    const name = basename(file);
+  const entries = files.map((file) => {
+    const source = basename(file);
+    const name = assetName(source);
     if (resolve(dirname(file)) !== resolve(dir)) refuse(`${file} is not directly in ${dir}.`);
-    if (!SAFE_NAME.test(name) || name === 'SHA256SUMS' || name === 'release-manifest.json') refuse(`${name} is not a name this release may list.`);
+    if (name !== source && lstatSync(join(dir, name), { throwIfNoEntry: false })) refuse(`${name} already exists.`);
     if (seen.has(name)) refuse(`${name} is listed twice.`);
     seen.add(name);
     const stat = lstatSync(file);
@@ -55,6 +62,11 @@ export function entriesOf(dir, files) {
     if (stat.size === 0) refuse(`${file} is empty.`);
     return { name, bytes: stat.size, sha256: sha256File(file) };
   });
+  // Check all inputs and collisions before moving any staged file.
+  entries.forEach(({ name }, i) => {
+    if (basename(files[i]) !== name) renameSync(files[i], join(dir, name));
+  });
+  return entries;
 }
 
 function commitOf(options) {
@@ -69,7 +81,6 @@ export function write(options, files, root) {
   if (options.platform === 'linux' && !/^[0-9A-Fa-f]{40}$/.test(options.fingerprint ?? '')) refuse('A Linux release needs --fingerprint, the 40 hex digits of the GPG key.');
   if (options.platform !== 'linux' && options.fingerprint !== undefined) refuse('--fingerprint is for the Linux release only.');
   if (options.platform !== 'linux' && !options.identity) refuse('--identity is required: the signer the signature check read from the signed file.');
-  const entries = entriesOf(options.out, files);
   const manifest = {
     format: 1,
     ...productOf(root),
@@ -77,9 +88,9 @@ export function write(options, files, root) {
     platform: options.platform,
     signingIdentity: options.identity ?? null,
     gpgFingerprint: options.fingerprint ? options.fingerprint.toUpperCase() : null,
-    files: [...entries].sort((a, b) => (a.name < b.name ? -1 : 1)),
+    files: entriesOf(options.out, files).sort((a, b) => (a.name < b.name ? -1 : 1)),
   };
-  writeFileSync(join(options.out, 'SHA256SUMS'), sumsText(entries));
+  writeFileSync(join(options.out, 'SHA256SUMS'), sumsText(manifest.files));
   writeFileSync(join(options.out, 'release-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
@@ -90,7 +101,7 @@ export function combine(options, dirs) {
   const manifests = dirs.map((dir) => {
     const manifest = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8'));
     for (const file of manifest.files) {
-      if (!SAFE_NAME.test(file.name)) refuse(`${dir}: ${file.name} is not a name this release may list.`);
+      assetName(file.name);
       if (sha256File(join(dir, file.name)) !== file.sha256) refuse(`${dir}: ${file.name} does not match its manifest.`);
     }
     return { dir, manifest };
@@ -104,16 +115,18 @@ export function combine(options, dirs) {
     if (platforms.has(manifest.platform)) refuse(`${dir}: the ${manifest.platform} release is given twice.`);
     platforms.add(manifest.platform);
     for (const file of manifest.files) {
-      if (names.has(file.name)) refuse(`${file.name} is in two platform folders.`);
-      names.add(file.name);
+      const name = assetName(file.name);
+      if (names.has(name)) refuse(`${name} is listed twice.`);
+      names.add(name);
     }
   }
   mkdirSync(options.out, { recursive: true });
   const entries = [];
   for (const { dir, manifest } of manifests) {
     for (const file of manifest.files) {
-      copyFileSync(join(dir, file.name), join(options.out, file.name));
-      entries.push({ ...file, platform: manifest.platform });
+      const name = assetName(file.name);
+      copyFileSync(join(dir, file.name), join(options.out, name));
+      entries.push({ ...file, name, platform: manifest.platform });
     }
   }
   const joined = {

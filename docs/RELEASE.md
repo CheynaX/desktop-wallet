@@ -50,11 +50,11 @@ node .github/scripts/release-manifest.mjs combine --out release \
   desktop-macos-signed-<commit> desktop-windows-signed-<commit> desktop-linux-signed-manifest-<commit>
 ```
 
-`combine` checks every file against its platform's manifest, refuses a platform given twice, another commit or version, and a name that two platforms share, copies the files flat into `release/`, and writes one `SHA256SUMS` and one `release-manifest.json` for all of them. It does not sign or upload anything. The combined `SHA256SUMS` is the file a download page links to; signing it with the release GPG key is the maintainers' step (`gpg --armor --detach-sign SHA256SUMS`).
+`combine` checks every file against its platform's manifest, refuses a platform given twice, another commit or version, and a name that two platforms share, copies the files flat into `release/`, and writes one `SHA256SUMS` and one `release-manifest.json` for all of them. It does not sign or upload anything. The script replaces spaces in staged installer names with dots so the files, manifest and checksums match GitHub downloads. Sign the combined `SHA256SUMS` with both release keys (GPG and ML-DSA-65). After publication, download all assets to a fresh folder and verify both signatures and `sha256sum -c SHA256SUMS` without renaming anything.
 
 ## How a person checks a download
 
-Always check the checksum, and the signature of the platform:
+From 0.2.1 onward, keep the filenames from GitHub, including the dot in `IceRoot.Wallet`. Place the installers and verification files from the same release in one folder. Verify the signatures before installing.
 
 - **Linux.** Get the public key from `signing-key.asc` and compare its fingerprint with the one the project publishes through a channel you trust (the key file in the artifact is not that channel):
 
@@ -64,6 +64,8 @@ Always check the checksum, and the signature of the platform:
   gpg --verify SHA256SUMS.asc SHA256SUMS
   sha256sum --check --ignore-missing SHA256SUMS
   ```
+
+  Check that the installer you plan to run is listed as `OK`. If you downloaded all six installers, use `sha256sum -c SHA256SUMS` to check every file, including whether any are missing.
 
 - **Windows.** In PowerShell, in the folder of the installer:
 
@@ -77,17 +79,19 @@ Always check the checksum, and the signature of the platform:
 - **macOS.**
 
   ```sh
-  shasum -a 256 -c SHA256SUMS --ignore-missing
+  shasum -a 256 IceRoot.Wallet_*.dmg
   spctl --assess --type open --context context:primary-signature --verbose=4 IceRoot*.dmg
   codesign -dvv "/Applications/IceRoot Wallet.app"    # Authority=Developer ID Application, flags include runtime
   xcrun stapler validate "/Applications/IceRoot Wallet.app"
   ```
 
+  Compare the printed SHA-256 hash with the line for that disk image in `SHA256SUMS`.
+
 ## Linux notes
 
 The `.deb` and `.rpm` packages take their desktop entry from `scripts/linux/iceroot-wallet.desktop` (named in `bundle.linux.deb` and `bundle.linux.rpm` of `src-tauri/tauri.conf.json`, so the release workflow needs no flag for it). The entry starts the wallet with `WEBKIT_DISABLE_DMABUF_RENDERER=1`, which keeps its window from staying blank on a GPU stack whose DMA-BUF path the web view cannot use.
 
-The `.AppImage` carries the same desktop entry, but running the file directly does not read it. The bundle settings cannot place a start-up hook inside the AppImage (only files under `usr/` are copied), so run it as `WEBKIT_DISABLE_DMABUF_RENDERER=1 ./IceRoot_Wallet_*.AppImage` on such a machine, and with `APPIMAGE_EXTRACT_AND_RUN=1` where FUSE is missing. An AppImage launcher that builds a menu entry from the embedded desktop file passes the variable on.
+The `.AppImage` carries the same desktop entry, but running the file directly does not read it. The bundle settings cannot place a start-up hook inside the AppImage (only files under `usr/` are copied), so run it as `WEBKIT_DISABLE_DMABUF_RENDERER=1 ./IceRoot.Wallet_*.AppImage` on such a machine, and with `APPIMAGE_EXTRACT_AND_RUN=1` where FUSE is missing. An AppImage launcher that builds a menu entry from the embedded desktop file passes the variable on.
 
 ## Windows notes
 
