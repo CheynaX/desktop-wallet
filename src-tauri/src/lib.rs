@@ -8379,11 +8379,19 @@ mod tests {
     }
 
     fn seed_v3(dir: &Path) -> Vec<u8> {
-        fs::write(dir.join(STATE_FILE_NAME), fixture("app-state.json")).unwrap();
+        seed_v3_files(
+            dir,
+            &fixture("app-state.json"),
+            &fixture("vault-payload.json"),
+        )
+    }
+
+    fn seed_v3_files(dir: &Path, index: &[u8], payload: &[u8]) -> Vec<u8> {
+        fs::write(dir.join(STATE_FILE_NAME), index).unwrap();
         let (envelope, _) = tauri_plugin_iceroot::vault_crypto::seal_vault(
             PASSWORD,
             PROFILE_ID.as_bytes(),
-            &fixture("vault-payload.json"),
+            payload,
         )
         .unwrap();
         let path = vault_file_path(dir, PROFILE_ID).unwrap();
@@ -8470,6 +8478,67 @@ mod tests {
                 .iter()
                 .all(|entry| entry.get("icon").is_none()));
         }
+    }
+
+    #[test]
+    fn v0_2_0_profile_round_trips_and_preserves_earlier_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let index = dir.join(STATE_FILE_NAME);
+        let path = vault_file_path(dir, PROFILE_ID).unwrap();
+        let old_vault = seed_v3(dir);
+        let index_backup = index.with_extension(UPGRADE_INDEX_BACKUP);
+        let vault_backup = path.with_extension(UPGRADE_VAULT_BACKUP);
+        fs::rename(&index, &index_backup).unwrap();
+        fs::rename(&path, &vault_backup).unwrap();
+
+        let source = Path::new("../src/test/fixtures/upgrade-0.2.0");
+        let metadata = fs::read(source.join("app-state.json")).unwrap();
+        let payload = fs::read(source.join("vault-payload.json")).unwrap();
+        let original = seed_v3_files(dir, &metadata, &payload);
+        let mut expected_index: Value = serde_json::from_slice(&metadata).unwrap();
+        let mut expected_vault: Value = serde_json::from_slice(&payload).unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = unlock(dir, &lock, &vault).profile;
+        assert_eq!(
+            serde_json::to_value(&profile).unwrap(),
+            expected_vault["profile"]
+        );
+        assert_eq!(fs::read(&index).unwrap(), metadata);
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        // Change one field to force both writes and compare every other saved field.
+        profile.name = "Updated savings".into();
+        expected_index["profiles"][0]["name"] = json!(profile.name);
+        expected_vault["profile"]["name"] = json!(profile.name);
+        profile_save_in(
+            dir,
+            &lock,
+            &vault,
+            profile,
+            &FixedConfirm {
+                allow: false,
+                on_prompt: None,
+            },
+        )
+        .unwrap();
+        let (saved, _) = tauri_plugin_iceroot::vault_crypto::open_vault(
+            PASSWORD,
+            PROFILE_ID.as_bytes(),
+            &fs::read(&path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved).unwrap(),
+            expected_vault
+        );
+        assert_eq!(
+            serde_json::to_value(read_index(&index).unwrap()).unwrap(),
+            expected_index
+        );
+        assert_eq!(fs::read(&index_backup).unwrap(), fixture("app-state.json"));
+        assert_eq!(fs::read(&vault_backup).unwrap(), old_vault);
     }
 
     #[test]
