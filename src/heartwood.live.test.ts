@@ -46,13 +46,23 @@ describe.skipIf(!relayText || !address)("the wallet's read path on a live networ
     expect(wallet!.balance).toBeGreaterThan(0n);
     expect(data.validators.length).toBeGreaterThan(0);
 
+    const reader = heartwoodOf(net)!.reader;
+    const before = await reader.status();
     const history = await historyOf(net, address, 1);
+    const after = await reader.status();
     console.log(`history ${history.records.length} records on page 1, more pages ${history.hasNext}, newest ${history.records[0]?.details.kind} in block ${history.records[0]?.block?.height}`);
     expect(history.records.length).toBeGreaterThan(0);
     expect(history.records.every(record => record.block !== undefined && /^[0-9a-f]{64}$/.test(record.id))).toBe(true);
-    expect(history.records.map(record => recordFinality(record))).toSatisfy((list: (boolean | null)[]) => list.every(value => value === list[0]));
+    for (const record of history.records) {
+      const height = Number(record.block!.height);
+      const finality = recordFinality(record);
+      if (after.finalizedHeight === null) expect(finality).toBeNull();
+      else if (before.finalizedHeight !== null && height <= before.finalizedHeight) expect(finality).toBe(true);
+      else if (height > after.finalizedHeight) expect(finality).toBe(false);
+      else expect(typeof finality).toBe("boolean");
+    }
 
-    const blocks = await heartwoodOf(net)!.reader.blocks(0, 5);
+    const blocks = await reader.blocks(0, 5);
     console.log(`blocks ${blocks.blocks.map(block => block.height).join(", ")} of ${blocks.total}`);
     expect(blocks.blocks.length).toBeGreaterThan(0);
     expect(blocks.blocks.every((block, index) => index === 0 || block.height < blocks.blocks[index - 1]!.height)).toBe(true);

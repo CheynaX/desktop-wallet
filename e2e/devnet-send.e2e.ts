@@ -59,10 +59,12 @@ test("create: a new wallet takes its address from the (mock) key, seals under th
     ["profile_create", "wallet_phrase_new"],
     ["wallet_phrase_new", "wallet_phrase_words"],
     ["wallet_phrase_words", "vault_seal_new_wallet"],
-    ["vault_seal_new_wallet", "profile_save"],
   ] as const) {
     expect(names.indexOf(before), `${before} before ${after}`).toBeLessThan(names.indexOf(after));
   }
+  const seal = names.indexOf("vault_seal_new_wallet");
+  expect(seal).toBeGreaterThanOrEqual(0);
+  expect(names.indexOf("profile_save", seal + 1), "the sealed wallet is followed by a profile save").toBeGreaterThan(seal);
   // A password crosses only as bytes, a new phrase only as its number; the page never calls a raw phrase or keystore command, or anything that returns a key or a signature.
   for (const call of calls) {
     for (const [name, kind] of Object.entries(call.args)) {

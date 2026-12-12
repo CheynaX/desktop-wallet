@@ -501,6 +501,19 @@ function source(options: BridgeOptions) {
       return { link: counter, network: configuration.network, chainId: String(configuration.chain_id), genesisHash: String(configuration.genesis_hash), hrp: "tice", token: { symbol: "ROOT", decimals: 18 }, pinned };
     },
     "plugin:iceroot|id_link_close": () => null,
+    // A funded account that has sent before uses an account signer even with only one key.
+    "plugin:iceroot|id_account_signer": args => {
+      const link = links.get(Number(args.link));
+      if (!link?.pinned) return fail("ChainNotPinned");
+      const details = JSON.parse(String(args.details)) as { address: string; authentication: { state: string } };
+      const handles = args.keys as number[];
+      const held = handles.length === 1 ? keys.get(handles[0]!) : undefined;
+      if (!held || details.address !== options.address || details.authentication.state !== "key") {
+        return fail("BuildRefused");
+      }
+      const signer = info(held.index);
+      return { key: signer.key, address: signer.address, state: details.authentication.state, members: [] };
+    },
     "plugin:iceroot|id_amount_parse": args => amountParse(String(args.text)),
     "plugin:iceroot|id_amount_format": args => amountFormat(String(args.baseUnits)),
     "plugin:iceroot|id_draft_transfer": args => {
