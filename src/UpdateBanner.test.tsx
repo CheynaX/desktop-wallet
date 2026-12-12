@@ -6,14 +6,14 @@ import { openHeartwood } from "./heartwoodNetwork";
 import { INDEXER_BASE, RELAY_BASE, replay } from "./test/heartwoodReplay";
 import { testVault, unlockFromChooser } from "./test/vaultHarness";
 
-// A desktop app whose system browser cannot be opened and which finds a newer release at startup.
-const native = vi.hoisted(() => ({ open: vi.fn(), opened: false }));
+// By default the desktop app finds a newer release and cannot open the system browser.
+const native = vi.hoisted(() => ({ open: vi.fn(), opened: false, check: vi.fn() }));
 vi.mock("./openPage", async original => ({
   ...await original<typeof import("./openPage")>(),
   canOpenPages: () => true,
   openPublicPage: async (page: string) => { native.open(page); return native.opened ? { opened: true } : { opened: false, reason: "No browser is set up." }; },
 }));
-vi.mock("./updateCheck", async original => ({ ...await original<typeof import("./updateCheck")>(), checkForUpdate: async () => ({ state: "available", version: "9.9.9" }) }));
+vi.mock("./updateCheck", async original => ({ ...await original<typeof import("./updateCheck")>(), checkForUpdate: native.check }));
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
 vi.mock("./profileVault", async original => {
@@ -25,6 +25,7 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 
 beforeEach(() => {
   testVault.reset();
+  native.check.mockReset().mockResolvedValue({ state: "available", version: "9.9.9" });
   native.open.mockClear(); native.opened = false;
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
@@ -40,6 +41,18 @@ async function openApp() {
   await unlockFromChooser(/Test profile/);
   await screen.findByRole("heading", { name: "Overview" });
 }
+
+test("a fresh startup checks once before profile creation and stays quiet if the check fails", async () => {
+  native.check.mockResolvedValueOnce({ state: "unavailable" });
+  testVault.seed({ userProfiles: [] });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+  expect(native.check).toHaveBeenCalledTimes(1);
+  expect(native.check).toHaveBeenCalledWith();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(/could not check for updates|download update/i)).toBeNull();
+  expect(native.open).not.toHaveBeenCalled();
+});
 
 test("the update banner says so, with the address to copy, when the system browser cannot be opened", async () => {
   await openApp();

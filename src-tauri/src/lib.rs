@@ -1857,17 +1857,158 @@ fn release_tag_from_answer(status: u16, body: &[u8]) -> Result<String, String> {
     parse_latest_release_tag(body)
 }
 
-/// Read-only check for the latest published desktop wallet release tag on GitHub.
-/// Uses a fixed HTTPS URL, no proxy, no redirects, a 5-second timeout, and a 256 KiB body cap.
-/// Only a valid stable tag is returned; every other answer is an error, shown as "could not check".
+fn proxy_unavailable() -> String {
+    "Could not resolve the release check proxy.".to_string()
+}
+
+// Use only the preferred route, even when the system also suggests a direct fallback.
+#[cfg(target_os = "linux")]
+fn system_release_proxy() -> Result<Option<String>, String> {
+    use gio::prelude::ProxyResolverExt;
+    let routes = gio::ProxyResolver::default()
+        .lookup(LATEST_RELEASE_URL, gio::Cancellable::NONE)
+        .map_err(|_| proxy_unavailable())?;
+    let first = routes.first().ok_or_else(proxy_unavailable)?.as_str();
+    Ok((first != "direct://").then(|| first.to_owned()))
+}
+
+#[cfg(target_os = "windows")]
+fn system_release_proxy() -> Result<Option<String>, String> {
+    use windows::Foundation::Uri;
+    use windows::Networking::Connectivity::NetworkInformation;
+    let unavailable = |_| proxy_unavailable();
+    let uri =
+        Uri::CreateUri(&windows::core::HSTRING::from(LATEST_RELEASE_URL)).map_err(unavailable)?;
+    let config = NetworkInformation::GetProxyConfigurationAsync(&uri)
+        .and_then(|pending| pending.join())
+        .map_err(unavailable)?;
+    let routes = config.ProxyUris().map_err(unavailable)?;
+    if routes.Size().map_err(unavailable)? > 0 {
+        let first = routes
+            .GetAt(0)
+            .and_then(|route| route.AbsoluteUri())
+            .map_err(unavailable)?;
+        return Ok(Some(first.to_string()));
+    }
+    if config.CanConnectDirectly().map_err(unavailable)? {
+        Ok(None)
+    } else {
+        Err(proxy_unavailable())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn system_release_proxy() -> Result<Option<String>, String> {
+    use system_configuration::core_foundation::number::CFNumber;
+    use system_configuration::core_foundation::string::CFString;
+    use system_configuration::dynamic_store::SCDynamicStoreBuilder;
+
+    let settings = SCDynamicStoreBuilder::new("IceRoot Wallet")
+        .build()
+        .and_then(|store| store.get_proxies())
+        .ok_or_else(proxy_unavailable)?;
+    let number = |key: &str| {
+        settings
+            .find(&CFString::new(key))
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|value| value.to_i32())
+    };
+    // A proxy script or automatic discovery can require a proxy even with no manual entry.
+    // Do not guess a direct route when these settings cannot be evaluated.
+    if number("ProxyAutoConfigEnable") == Some(1) || number("ProxyAutoDiscoveryEnable") == Some(1) {
+        return Err(proxy_unavailable());
+    }
+    for (kind, prefix) in [
+        ("HTTPS", "http://"),
+        ("SOCKS", "socks5h://"),
+        ("HTTP", "http://"),
+    ] {
+        if number(&format!("{kind}Enable")) != Some(1) {
+            continue;
+        }
+        let host = settings
+            .find(&CFString::new(&format!("{kind}Proxy")))
+            .and_then(|value| value.downcast::<CFString>())
+            .ok_or_else(proxy_unavailable)?;
+        let port = number(&format!("{kind}Port")).ok_or_else(proxy_unavailable)?;
+        return Ok(Some(format!("{prefix}{host}:{port}")));
+    }
+    Ok(None)
+}
+
+/// Prefer an explicit HTTPS or general proxy, then an HTTP proxy that can tunnel HTTPS.
+fn release_proxy() -> Result<Option<String>, String> {
+    let proxy = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .find(|value| !value.is_empty())
+    .map(|value| value.into_string())
+    .transpose()
+    .map_err(|_| "Could not read the release check proxy.".to_string())?;
+
+    match proxy {
+        Some(value) => Ok(Some(value)),
+        None => system_release_proxy(),
+    }
+}
+
+/// Reject invalid overrides here. Automatic discovery can silently ignore them and go direct.
+fn release_client_builder(
+    proxy: Option<&str>,
+    bypass: Option<reqwest::NoProxy>,
+) -> Result<reqwest::ClientBuilder, String> {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some(value) = proxy {
+        let invalid = || "Could not configure the release check proxy.".to_string();
+        let url = if value.contains("://") {
+            reqwest::Url::parse(value)
+        } else {
+            reqwest::Url::parse(&format!("http://{value}"))
+        }
+        .map_err(|_| invalid())?;
+        // Validate the same URI form the proxy matcher uses before handing it the URL.
+        use tauri::http::uri::Scheme;
+        let uri = url
+            .as_str()
+            .parse::<tauri::http::Uri>()
+            .map_err(|_| invalid())?;
+        let scheme = uri.scheme().ok_or_else(invalid)?;
+        if uri.host().is_none()
+            || (scheme != &Scheme::HTTP
+                && scheme != &Scheme::HTTPS
+                && !matches!(scheme.as_str(), "socks4" | "socks4a" | "socks5" | "socks5h"))
+        {
+            return Err(invalid());
+        }
+        let proxy = reqwest::Proxy::https(url).map_err(|_| invalid())?;
+        builder = builder.proxy(proxy.no_proxy(bypass));
+    }
+    Ok(builder)
+}
+
+/// Read-only check at startup and in Settings. A failed proxy connection ends the check.
 #[tauri::command]
 async fn check_latest_release() -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(
-            LATEST_RELEASE_TIMEOUT_SECONDS,
-        ))
+    tokio::time::timeout(Duration::from_secs(LATEST_RELEASE_TIMEOUT_SECONDS), async {
+        let proxy = tauri::async_runtime::spawn_blocking(release_proxy)
+            .await
+            .map_err(|_| proxy_unavailable())??;
+        let builder = release_client_builder(proxy.as_deref(), reqwest::NoProxy::from_env())?;
+        fetch_latest_release(builder).await
+    })
+    .await
+    .map_err(|_| "The release check timed out.".to_string())?
+}
+
+async fn fetch_latest_release(builder: reqwest::ClientBuilder) -> Result<String, String> {
+    let client = builder
         .build()
         .map_err(|error| format!("Could not set up the release check: {error}"))?;
     let mut response = client
@@ -7128,6 +7269,65 @@ mod tests {
             "relay.example.org:8443"
         );
         assert_eq!(relay_host("relay.example.org"), "relay.example.org");
+    }
+
+    // Route the fixed GitHub name to a local listener. A direct connection queues there even
+    // if the TLS handshake never completes. No test changes the environment or needs GitHub.
+    fn release_attempt(builder: reqwest::ClientBuilder) -> bool {
+        let direct = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        direct.set_nonblocking(true).unwrap();
+        let builder = builder
+            .resolve("api.github.com", direct.local_addr().unwrap())
+            .timeout(Duration::from_secs(1));
+        assert!(tauri::async_runtime::block_on(fetch_latest_release(builder)).is_err());
+        match direct.accept() {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+            Err(error) => panic!("could not check the direct listener: {error}"),
+        }
+    }
+
+    #[test]
+    fn release_check_without_a_proxy_connects_to_the_release_host() {
+        // Clear any system settings of the machine running the test.
+        let builder = release_client_builder(None, None).unwrap().no_proxy();
+        assert!(release_attempt(builder));
+    }
+
+    #[test]
+    fn release_check_tunnels_to_github_through_the_configured_proxy() {
+        use std::io::BufRead;
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let builder = release_client_builder(Some(&address), None).unwrap();
+        assert!(!release_attempt(builder));
+        let (stream, _) = proxy.accept().expect("the proxy connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(stream)
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "CONNECT api.github.com:443 HTTP/1.1\r\n");
+    }
+
+    #[test]
+    fn an_unreachable_release_proxy_never_falls_back_to_a_direct_request() {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = proxy.local_addr().unwrap().to_string();
+        drop(proxy);
+        let builder = release_client_builder(Some(&address), None).unwrap();
+        assert!(!release_attempt(builder));
+    }
+
+    #[test]
+    fn an_invalid_release_proxy_stops_the_check_without_revealing_credentials() {
+        for proxy in ["http://user:secret@[", "ftp://user:secret@example.org"] {
+            let error = release_client_builder(Some(proxy), None).unwrap_err();
+            assert_eq!(error, "Could not configure the release check proxy.");
+        }
     }
 
     #[test]

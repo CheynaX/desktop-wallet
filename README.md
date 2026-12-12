@@ -71,6 +71,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 - **Hardened Tauri 2 boundary:**
   - Strict CSP (`script-src 'self'`, no `eval`, no WebAssembly compilation) and restrictive `Permissions-Policy` header denying unused browser/device capabilities.
   - No Tauri HTTP or opener plugins; node API calls leave strictly through the Rust `node_request` command (no proxy, no redirects, bounded 8 MiB responses, restricted to saved profile endpoints or read-only network probes).
+  - At startup, the desktop wallet checks GitHub for a newer release, using your proxy if you set one and sending no account data.
   - Security-critical build inputs, capabilities, manifests, lockfiles, and CI workflows are pinned and verified in `src/nativeGuard.v4.test.ts` against `src/native-pins.json`.
 
 See [docs/protocol.md](docs/protocol.md) for the IceRoot protocol reference and [iceroot.com/roadmap](https://iceroot.com/roadmap) for upcoming milestones.

@@ -17,14 +17,15 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
-# The node requests' client (`node_request` in src/lib.rs): HTTP to a local relay and HTTPS to a hosted
-# one, with no proxy and no redirect. Its default features (HTTP/2, system proxies) stay off; the one
-# feature is TLS (rustls, checking the certificate against the platform's root store).
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+# Node requests explicitly disable proxies. The GitHub release check uses system and environment
+# proxy settings. Both clients use rustls with the platform's root store and refuse redirects.
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "=2.12.4", features = [] }
 tempfile = "3"
+# Bound the whole check, including desktop proxy discovery, on Tauri's runtime.
+tokio = { version = "=1.53.3", default-features = false, features = ["time"] }
 # The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in
 # native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,
 # see its SOURCE file), so this repository builds on its own.
@@ -41,6 +42,16 @@ rfd = { version = "=0.17.2", default-features = false, features = ["gtk3", "comm
 # the app can never name an address of its own. Not a Tauri plugin: no plugin is registered and no
 # capability or permission is granted for it. Exact version; no `reveal` feature (it adds the D-Bus stack).
 opener = { version = "=0.9.0", default-features = false }
+
+# Native proxy discovery for the fixed GitHub release URL.
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "=0.18.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+system-configuration = "=0.8.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectivity"] }
 
 [dev-dependencies]
 # The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
