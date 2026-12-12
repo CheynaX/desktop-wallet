@@ -1,9 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
+import type { FillMax } from "./MaxAmount";
+import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
 import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
@@ -43,7 +45,9 @@ export type OperationScreenProps = {
 export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: () => DraftRequest };
 
 type FlowProps = OperationScreenProps & {
-  title: string; form: OperationForm | RequestForm; ready: boolean; children: ReactNode;
+  title: string; form: OperationForm | RequestForm; ready: boolean;
+  children: ReactNode | ((onMax: FillMax, busy: boolean) => ReactNode);
+  assetMax?: AssetMax;
   /** The wallet's balance of the network's coin in base units, when the page read it: the review then states the balance after the fee and the debit. */
   balance?: bigint | null;
   /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
@@ -111,11 +115,12 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, voteTable }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, assetMax, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
+  const [checkingMax, setCheckingMax] = useState(false);
   const [checkingVote, setCheckingVote] = useState(false);
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
   const [message, setMessage] = useState(lockedWarning);
@@ -125,13 +130,14 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
-  const busy = view.busy || opening || checkingVote;
+  const busy = view.busy || opening || checkingVote || checkingMax;
   const flagged = !!voteTable?.flagged.length;
-  const stage = steps.findIndex(step => step.id === view.stage);
+  // Keep quotes and unchecked balance changes on Details, away from the signing controls.
+  const stage = checkingMax ? 0 : steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const permission = form.kind === "name-authorization";
   const { sent, permission: signedPermission } = view;
-  if (view.review?.kind === "transaction") {
+  if (!checkingMax && view.review?.kind === "transaction") {
     const amount = view.review.details.amount;
     sentAmount.current = amount && !amount.native ? { value: amount.value, symbol: amount.symbol, label: amount.label } : undefined;
   } else if (view.stage === "details") {
@@ -139,9 +145,27 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   }
   const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
-  async function prepare(event: FormEvent) {
-    event.preventDefault();
-    if (starting.current || busy || !ready) return;
+  // Refresh in an isolated session so its temporary draft cannot replace
+  // the active review, even if the network replies after the form changes.
+  async function refreshMax(refresh: AbortSignal) {
+    if (!assetMax || form.kind !== "asset-transfer" || busy || !operations.isUnlocked()) return;
+    const temporary = operations.session(() => {});
+    try {
+      operations.requireIdentity();
+      setMessage("");
+      await prepareAssetMax(form, temporary, assetMax, "refresh", refresh);
+    } catch (error) {
+      if (signal.aborted || refresh.aborted || starting.current) return;
+      assetMax.update(null, "");
+      setMessage(pqErrorText(error, "The network fee could not be verified."));
+    } finally {
+      await temporary.close();
+    }
+  }
+
+  async function prepare(fillMax = false) {
+    if (starting.current || busy || (!ready && !fillMax)) return;
+    if (fillMax && (!assetMax || form.kind !== "asset-transfer")) return;
     starting.current = true;
     setMessage("");
     try {
@@ -171,12 +195,19 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
         }
         setLegacyPasswordNeeded(false);
       }
-      if (!signal.aborted) await (form.kind === "request" ? session.prepareRequest(form.key, form.make()) : session.prepareOperation(form));
+      if (signal.aborted) return;
+      if (form.kind === "asset-transfer" && assetMax && (fillMax || assetMax.quote)) {
+        setCheckingMax(true);
+        const notice = await prepareAssetMax(form, session, assetMax, fillMax, signal);
+        if (!signal.aborted) setMessage(notice);
+      } else {
+        await (form.kind === "request" ? session.prepareRequest(form.key, form.make()) : session.prepareOperation(form));
+      }
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
     } finally {
       starting.current = false;
-      if (mounted.current) { setOpening(false); setCheckingVote(false); }
+      if (mounted.current) { setOpening(false); setCheckingVote(false); setCheckingMax(false); }
     }
   }
 
@@ -200,16 +231,16 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   }
 
   const contents = <>
-    {stage === 0 && <form onSubmit={prepare}>
+    {stage === 0 && <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
       <fieldset className="flow-form transaction-fields" disabled={busy}>
         {!voteTable && <p className="flow-intro">From {walletName}</p>}
-        {children}
+        {typeof children === "function" ? children(refresh => void (refresh ? refreshMax(refresh) : prepare(true)), busy) : children}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
         {legacyPasswordNeeded && !operations.isUnlocked() && <label className="field"><span>Previous password of {walletName}</span><input ref={password} type="password" autoComplete="off" required /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
         {!voteTable && <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>}
       </fieldset>
     </form>}
-    {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
+    {!checkingMax && view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
       {voteTable && view.review.kind === "transaction" && view.review.preview.kind === "vote" && view.review.details.rows.length > 0
         ? <VoteReview review={view.review} {...voteTable} refusal={view.kept ? view.error : undefined}
             remove={async () => {
@@ -242,7 +273,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {(message || (view.error && !(flagged && view.kept))) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;

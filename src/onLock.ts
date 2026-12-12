@@ -1,24 +1,15 @@
-// What the open flows ask of the inactivity lock (lifecycle.ts, step 4) beyond the keys it releases.
-// Desktop only: App.tsx reads it when the lock runs. The lock releases every key whatever a flow
-// asks; a flow asks only what happens to its screen. App.tsx also follows "keep"
-// (`subscribeOnLock`): such a screen stays while a failed read waits for its identity check.
+// Describes an open flow for navigation, deletion and connection recovery.
+// A profile lock always closes the flow and releases every key. A wallet-key
+// lock alone (for example during a reconnect) can leave the screen open.
 
 import { useLayoutEffect, useRef } from "react";
 
 /**
- * - "close": a flow that holds a recovery phrase or a password, or one that signs and has not
- *   submitted yet. The lock closes it, which drops what it holds, and says so.
- * - "keep": a transaction that was submitted and waits for its result or shows it, or a record that
- *   was signed. The lock leaves the screen as it is, so the outcome is never lost; signing again
- *   from there asks for the key, as after any lock.
- *
- * - "stay": a transaction form that holds no secret in the page (addresses, amounts, a memo) and has
- *   not signed. The lock releases every key as always but leaves the screen where it is: the flow
- *   drops whatever the plugin held for it (a review), keeps what the holder typed, and says that the
- *   wallet is locked and asks for its password to continue. It is still a flow that may hold a
- *   keystore's text, so a deletion is refused while it is open, as for "close".
- *
- * A screen that asks nothing holds no secret: with no key open, the lock leaves it as it is.
+ * - "close": a password, a recovery phrase or an unsigned signing step.
+ * - "keep": a signed record or an active submission. Keep the outcome across
+ *   connection checks. If the profile locks, warn against submitting twice.
+ * - "stay": an unsigned form whose non-secret details can survive a key lock.
+ *   A fresh review is required after the previous draft has been released.
  */
 export type OnLock = "close" | "keep" | "stay";
 

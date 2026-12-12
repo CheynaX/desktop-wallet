@@ -552,6 +552,7 @@ const ceiling = {
     '#[cfg(target_os = "linux")]',
     '#[cfg(target_os = "macos")]',
     '#[cfg(target_os = "windows")]',
+    '#[cfg(any(target_os = "macos", target_os = "windows"))]',
     "#[cfg(test)]",
     "#[cfg(unix)]",
     "#[cfg_attr(mobile, tauri::mobile_entry_point)]"
@@ -1600,8 +1601,9 @@ function capabilityProblems(file: string, capability: unknown): string[] {
   return found;
 }
 
-// Each desktop target may use only its pinned system proxy API.
-const PROXY_DEPENDENCIES = new Map([
+// Only the pinned platform proxy and session notification dependencies are allowed.
+const PLATFORM_DEPENDENCIES = new Map([
+  [`[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]`, 'rightkit-power = "=0.1.0"'],
   [`[target.'cfg(target_os = "linux")'.dependencies]`, 'gio = "=0.18.4"'],
   [`[target.'cfg(target_os = "macos")'.dependencies]`, 'system-configuration = "=0.8.0"'],
   [`[target.'cfg(target_os = "windows")'.dependencies]`, 'windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectivity"] }'],
@@ -1690,7 +1692,7 @@ function cargoLineProblems(text: string): string[] {
       continue;
     }
     if (line === "" || line.startsWith("#")) continue;
-    if (PROXY_DEPENDENCIES.has(line)) {
+    if (PLATFORM_DEPENDENCIES.has(line)) {
       if (!seen.includes("dependencies") || seen.includes(line)) found.push(`Cargo.toml: table ${line}`);
       seen.push(line);
       table = line;
@@ -1703,8 +1705,8 @@ function cargoLineProblems(text: string): string[] {
       table = header[1];
       continue;
     }
-    if (table && PROXY_DEPENDENCIES.has(table)) {
-      if (line !== PROXY_DEPENDENCIES.get(table)) found.push(`Cargo.toml: proxy dependency ${line}`);
+    if (table && PLATFORM_DEPENDENCIES.has(table)) {
+      if (line !== PLATFORM_DEPENDENCIES.get(table)) found.push(`Cargo.toml: platform dependency ${line}`);
       continue;
     }
     const pair = /^([a-z][a-z0-9_-]*) = (.+)$/.exec(line);

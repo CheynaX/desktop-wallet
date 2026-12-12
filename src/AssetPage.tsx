@@ -8,13 +8,17 @@ import type { AssetBalance } from "./shared/wallet-ops/heartwood";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { TRANSFER_LIMITS } from "./shared/wallet-ops/pqSend";
 import { memoTooLong } from "./shared/wallet-ops/transferSession";
+import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { useOperationRead } from "./useOperationRead";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import type { HeldAsset } from "./requestKit";
 import type { AccountOperations } from "./walletOperations";
 
+type AssetOperations = OperationScreenProps["operations"] & Pick<AccountOperations, "balance">;
+
 type AssetPageProps = Omit<OperationScreenProps, "onExit"> & {
+  operations: AssetOperations;
   children: ReactNode;
   canSign: boolean;
   privateMode: boolean;
@@ -37,7 +41,7 @@ export function AssetPage({ account, ...props }: AssetPageProps) {
   const [view, setView] = useState<View>({ kind: "list" });
   const back = () => { setView({ kind: "list" }); retry(); };
   const held = (asset: AssetBalance): HeldAsset => ({ id: asset.id, symbol: asset.symbol, decimals: asset.decimals, balance: value?.find(item => item.id === asset.id)?.balance ?? 0n });
-  if (view.kind === "send") return <AssetTransfer {...props} asset={view.asset} balance={value?.find(item => item.id === view.asset.id)?.balance ?? 0n} onExit={back} />;
+  if (view.kind === "send") return <AssetTransfer {...props} asset={view.asset} assetBalance={value?.find(item => item.id === view.asset.id)?.balance ?? 0n} onExit={back} />;
   if (account) {
     const data = { ...props, operations: account, onExit: back };
     if (view.kind === "burn") return <BurnAsset {...data} asset={held(view.asset)} />;
@@ -128,23 +132,54 @@ function AssetBalances({ items, privateMode, canSign, actions }: {
   </>;
 }
 
-function AssetTransfer(props: OperationScreenProps & { asset: AssetBalance; balance: bigint; privateMode: boolean }) {
-  const { asset, balance, privateMode } = props;
+function AssetTransfer(props: OperationScreenProps & { operations: AssetOperations; asset: AssetBalance; assetBalance: bigint; height?: bigint; privateMode: boolean }) {
+  const { asset, assetBalance, height, privateMode, operations } = props;
   const { recipients, form } = useAssetTransferForm(asset);
-  return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={form} ready={recipients.ready && !memoTooLong(form.memo)}>
-    {!privateMode && <p className="flow-note">{copy.assetBalance(exactAmount(balance, asset.decimals), asset.symbol)}</p>}
-    <p className="flow-note">Fee is paid in {props.operations.ticker}.</p>
-    <dl className="flow-facts"><div><dt>Asset id</dt><dd><code>{asset.id}</code></dd></div></dl>
-    {recipients.rows.map((row, index) => {
-      const suffix = recipients.rows.length > 1 ? ` ${index + 1}` : "";
-      return <fieldset className="operation-recipient" key={index}>
-        <legend>{copy.recipient(suffix)}</legend>
-        <label className="field"><span>{copy.recipientAddress(suffix)}</span><input value={row.recipient} onChange={event => recipients.change(index, { recipient: event.target.value })} autoComplete="off" spellCheck={false} /></label>
-        <label className="field"><span>{copy.recipientAmountLabel(asset.symbol, suffix)}</span><input value={row.amount} onChange={event => recipients.change(index, { amount: event.target.value })} inputMode="decimal" autoComplete="off" /></label>
-        {suffix && <button type="button" className="button button-secondary" onClick={() => recipients.remove(index)}><X size={16} /> {copy.removeRecipient(suffix)}</button>}
-      </fieldset>;
-    })}
-    {recipients.rows.length < TRANSFER_LIMITS.maxRecipients && <button type="button" className="button button-secondary" onClick={recipients.add}><Plus size={16} /> {copy.addRecipient}</button>}
-    <OperationMemo memo={form.memo} onChange={recipients.setMemo} />
+  const [max, setMax] = useState<MaxQuote>(null);
+  const update = (quote: MaxQuote, amount: string) => {
+    setMax(quote);
+    recipients.change(0, { amount });
+  };
+  const refreshMax = () => { if (max) update("refresh", ""); };
+  const multiple = recipients.rows.length > 1;
+  const amountId = useId();
+  return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={form} ready={recipients.ready && !memoTooLong(form.memo)}
+    assetMax={multiple ? undefined : { quote: max, operations, update, height, balance: assetBalance }}>
+    {(onMax, busy) => <>
+      {!privateMode && <p className="flow-note">{copy.assetBalance(max && max !== "refresh" ? form.entries[0].amount : exactAmount(assetBalance, asset.decimals), asset.symbol)}</p>}
+      <p className="flow-note">Fee is paid in {operations.ticker}.</p>
+      <dl className="flow-facts"><div><dt>Asset id</dt><dd><code>{asset.id}</code></dd></div></dl>
+      {multiple && <MultipleMax />}
+      {recipients.rows.map((row, index) => {
+        const suffix = multiple ? ` ${index + 1}` : "";
+        const id = `${amountId}-${index}`;
+        const amount = <input id={id} value={row.amount} onChange={event => {
+          setMax(null);
+          recipients.change(index, { amount: event.target.value });
+        }} inputMode="decimal" autoComplete="off" />;
+        return <fieldset className="operation-recipient" key={index}>
+          <legend>{copy.recipient(suffix)}</legend>
+          <label className="field"><span>{copy.recipientAddress(suffix)}</span><input value={row.recipient} onChange={event => {
+            refreshMax();
+            recipients.change(index, { recipient: event.target.value });
+          }} autoComplete="off" spellCheck={false} /></label>
+          <div className="field">
+            <label htmlFor={id}>{copy.recipientAmountLabel(asset.symbol, suffix)}</label>
+            {multiple ? amount : <MaxAmount quote={max} ticker={operations.ticker} asset disabled={!row.recipient.trim() || memoTooLong(form.memo) || busy}
+              recipient={row.recipient} memo={form.memo} height={height} balance={assetBalance}
+              unlocked={operations.isUnlocked()} privateMode={privateMode} onMax={onMax}>{amount}</MaxAmount>}
+          </div>
+          {multiple && <button type="button" className="button button-secondary" onClick={() => {
+            if (index === 0) setMax(null);
+            recipients.remove(index);
+          }}><X size={16} /> {copy.removeRecipient(suffix)}</button>}
+        </fieldset>;
+      })}
+      {recipients.rows.length < TRANSFER_LIMITS.maxRecipients && <button type="button" className="button button-secondary" onClick={() => {
+        refreshMax();
+        recipients.add();
+      }}><Plus size={16} /> {copy.addRecipient}</button>}
+      <OperationMemo memo={form.memo} onChange={memo => { refreshMax(); recipients.setMemo(memo); }} />
+    </>}
   </WalletOperationFlow>;
 }

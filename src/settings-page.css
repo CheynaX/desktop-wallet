@@ -211,3 +211,13 @@
 .personal-appearance h3, .personal-profile .background-motion-control > div > span { font-size: 15px; font-weight: 600; margin: 0; }
 .personal-appearance p { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
 .personal-profile .background-motion-control { padding-top: 22px; }
+
+.settings-security .lock-period { flex-wrap: wrap; }
+.settings-security .lock-period select { max-width: 100%; }
+.settings-security .lock-warning {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--ir-radius-control);
+  background: var(--accent-soft);
+}
+.settings-security .lock-warning p { font-size: 14px; line-height: 1.5; margin: 0 0 12px; }
