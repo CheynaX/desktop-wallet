@@ -11,7 +11,7 @@
 import { describe, expect, test } from "vitest";
 import { incomingLockRowsFrom } from "./activityRows";
 import { burnAssetRequest, htlcClaimRequest, htlcLockRequest, soonestUnlock, timeLockTransferRequest } from "./assetOps";
-import { readAssetInfo, readRelease, slotAt } from "./chainReads";
+import { readAssetInfo, readRelease, slotAt, slotTime } from "./chainReads";
 import { heartwoodOf, openHeartwood } from "./heartwoodNetwork";
 import { checkEndpoint } from "./networks";
 import { guarded, PreSignRefusal } from "./requestGuards";
@@ -56,8 +56,16 @@ describe.skipIf(!relayText || !indexerText || !poor || !recipient || !assetId)("
     expect(release.roundSlots).toBeGreaterThan(0);
     const now = Date.now();
     const soonest = soonestUnlock(release, now)!;
-    expect(soonest.slot).toBe(slotAt(now / 1000, release) + release.roundSlots! + 1);
-    expect(() => timeLockTransferRequest(platform, { id: assetId!, symbol: "GLD", decimals: 2 }, [{ recipient: recipient!, amount: "1", unlockSlot: slotAt(now / 1000, release) + 8 }], "", release, okAddress, now)).toThrow(/too soon/);
+    const unlockTime = slotTime(soonest.slot, release);
+    expect(soonest.slot % release.roundSlots!).toBe(0);
+    expect(unlockTime).toBeGreaterThan(now / 1000);
+    expect(unlockTime).toBeLessThanOrEqual(now / 1000 + release.roundSlots! * release.blockTime);
+    const transferAt = (unlockSlot: number) => timeLockTransferRequest(
+      platform, { id: assetId!, symbol: "GLD", decimals: 2 },
+      [{ recipient: recipient!, amount: "1", unlockSlot }], "", release, okAddress, now,
+    );
+    expect(() => transferAt(soonest.slot - 1)).toThrow(/too soon/);
+    expect(() => transferAt(soonest.slot)).not.toThrow();
   });
 
   test("an account that holds 100 ROOT and 10 units of an asset is refused for more, in the asset and in ROOT", async () => {
