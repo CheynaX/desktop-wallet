@@ -49,6 +49,7 @@ function storeEveryPreference() {
   window.localStorage.setItem(DEVICE_SETTINGS.sidebarLabels, "1");
   window.localStorage.setItem(DEVICE_SETTINGS.devMode, "1");
   window.localStorage.setItem(DEVICE_SETTINGS.lockMinutes, "1");
+  window.localStorage.setItem(DEVICE_SETTINGS.lockOnSleep, "0");
   window.localStorage.setItem(DEVICE_SETTINGS.calendar, "ifc");
   window.localStorage.setItem(DEVICE_SETTINGS.contactLayout, "list");
 }
@@ -83,7 +84,7 @@ test("Clear settings names each device preference and the value it returns to, a
   fireEvent.click(localData().getByRole("button", { name: "Clear settings" }));
   expect(await screen.findByRole("heading", { name: "Reset settings on this device?" })).toBeTruthy();
   expect(screen.getByText("Each setting below goes back to its default for every profile on this device.")).toBeTruthy();
-  expect(facts()).toEqual([["Show labels", "Off"], ["Dev mode", "Off"], ["Lock profile after", "5 minutes"], ["Calendar", "ISO"], ["Contacts layout", "Grid"]]);
+  expect(facts()).toEqual([["Show labels", "Off"], ["Dev mode", "Off"], ["Lock profile after", "5 minutes"], ["Lock on sleep or screen lock", "On"], ["Calendar", "ISO"], ["Contacts layout", "Grid"]]);
   expect(screen.getByText("Profiles, wallets, contacts, keystores and each profile's network and preferences stay as they are. Permissions you gave in your system settings, such as notifications, do not change.")).toBeTruthy();
 
   fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);
@@ -115,6 +116,7 @@ test("Clear settings returns every device preference to its first-setup value, a
   expect(document.activeElement).toBe(heading);
   expect(screen.getByRole("button", { name: "Show labels" })).toBeTruthy();
   expect(screen.getByRole("switch", { name: "Dev mode" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "Lock on sleep or screen lock" }).getAttribute("aria-checked")).toBe("true");
   expect(within(screen.getByRole("region", { name: "Security" })).getByLabelText<HTMLSelectElement>("Lock profile after").value).toBe("5");
   expect(testVault.mocks.save.mock.calls.length).toBe(saves);
   for (const store of Object.values(stores)) expect(store).not.toHaveBeenCalled();
@@ -280,6 +282,8 @@ test("while a keystore removal waits the deletion cannot be left: the sidebar an
   await removalStarted();
   expect(document.querySelector("#wallet-navigation")?.hasAttribute("inert")).toBe(true);
   expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(true);
+  expect(screen.getByRole("button", { name: "Back to previous page" })).toHaveProperty("disabled", true);
+  fireEvent.keyDown(window, { altKey: true, key: "ArrowLeft" });
   // jsdom does not enforce inert: each control is pressed, and each leaves the deletion on screen.
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
   fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
@@ -295,7 +299,28 @@ test("while a keystore removal waits the deletion cannot be left: the sidebar an
   expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(false);
 });
 
-test("the auto-lock period passing while a keystore removal waits leaves the deletion and its outcome on screen", async () => {
+test("Back skips a deleted wallet and never opens its page for the wallet left behind", async () => {
+  loadMainAndTracked();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Tracked");
+  fireEvent.click(screen.getByRole("button", { name: "Profile" }));
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Tracked", { selector: ".wallet-card strong" })).closest("button")!);
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  await screen.findByRole("heading", { name: "Wallets", level: 1 });
+  const back = screen.getByRole("button", { name: "Back to previous page" });
+  fireEvent.click(back);
+  await screen.findByRole("heading", { name: "Profile", level: 1 });
+  fireEvent.click(back);
+  await screen.findByRole("heading", { name: "Wallets", level: 1 });
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  fireEvent.click(back);
+  await screen.findByRole("heading", { name: "Overview", level: 1 });
+});
+
+test("the auto-lock period passing while a keystore removal waits locks after saving the deletion", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     loadWallets(heldAndTracked());
@@ -310,7 +335,9 @@ test("the auto-lock period passing while a keystore removal waits leaves the del
     expect(screen.getByRole("button", { name: "Deleting…" })).toBeTruthy();
     expect(screen.queryByText("Wallet keys locked after inactivity")).toBeNull();
     finish();
-    expect(await screen.findByText("Wallet deleted.")).toBeTruthy();
+    expect(await screen.findByText("Profile locked after inactivity.")).toBeTruthy();
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(testVault.lastSavedProfile()?.wallets.some(item => item.name === "Tracked")).toBe(false);
   } finally { vi.useRealTimers(); }
 });
 

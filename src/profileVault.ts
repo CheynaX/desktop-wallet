@@ -6,7 +6,7 @@
 // persisted to browser storage.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { lockAll, registerOpenCheck } from "./keys";
+import { lockAll, lockCount, registerOpenCheck } from "./keys";
 import {
   PqError,
   enqueueNativeLock,
@@ -139,16 +139,29 @@ export async function saveAppTheme(theme: "light" | "dark"): Promise<"light" | "
   return theme;
 }
 
+// Recheck on both sides of IPC. A system lock can land while waiting for a
+// previous wipe, or while the native side is opening the vault.
+async function openSession<T>(open: () => Promise<T>): Promise<T> {
+  const before = lockCount();
+  await lockSettled();
+  if (before !== lockCount()) throw new PqError("VaultLocked", "The profile locked. Try again.");
+  const result = await open();
+  if (before !== lockCount()) {
+    await lockProfileVault();
+    throw new PqError("VaultLocked", "The profile locked. Try again.");
+  }
+  return result;
+}
+
 export async function createProfileVault(profile: UserProfile, password: string): Promise<UnlockedProfileData> {
   const checked = parseUserProfile(profile);
   const problem = passwordProblem(password);
   if (problem) throw new PqError("InvalidPassword", problem);
   if (isTauri()) {
-    await lockSettled();
-    const result = parseUnlockedProfile(await vaultInvoke("profile_create", {
+    const result = parseUnlockedProfile(await openSession(() => vaultInvoke("profile_create", {
       profile: checked,
       password: secret(password),
-    }));
+    })));
     activeVaultId = result.profile.id;
     vaultUnlocked = true;
     return result;
@@ -164,11 +177,10 @@ export async function createProfileVault(profile: UserProfile, password: string)
 
 export async function unlockProfileVault(profileId: string, password: string): Promise<UnlockedProfileData> {
   if (isTauri()) {
-    await lockSettled();
-    const result = parseUnlockedProfile(await vaultInvoke("profile_unlock", {
+    const result = parseUnlockedProfile(await openSession(() => vaultInvoke("profile_unlock", {
       profileId,
       password: secret(password),
-    }));
+    })));
     activeVaultId = result.profile.id;
     vaultUnlocked = true;
     return result;
@@ -383,11 +395,10 @@ export async function beginProfileMigration(profileId: string, newPassword: stri
   const problem = passwordProblem(newPassword);
   if (problem) throw new PqError("InvalidPassword", problem);
   if (isTauri()) {
-    await lockSettled();
-    const raw = await vaultInvoke<MigrateBeginResult>("profile_migrate_begin", {
+    const raw = await openSession(() => vaultInvoke<MigrateBeginResult>("profile_migrate_begin", {
       profileId,
       newPassword: secret(newPassword),
-    });
+    }));
     const profile = parseUserProfile(raw.profile);
     activeVaultId = profile.id;
     vaultUnlocked = true;

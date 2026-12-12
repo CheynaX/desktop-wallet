@@ -1732,12 +1732,13 @@ dependencies = [
 
 [[package]]
 name = "iceroot-wallet"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "gio",
  "opener",
  "reqwest 0.12.28",
  "rfd",
+ "rightkit-power",
  "serde",
  "serde_json",
  "system-configuration",
@@ -3246,6 +3247,32 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rightkit-child-process"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c4a7765bb745c8805c9a7912e8e79af04f9c6822119cd0886b1510504b288fd"
+dependencies = [
+ "libc",
+ "windows",
+ "zeroize",
+]
+
+[[package]]
+name = "rightkit-power"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94e62cde2e75b36cf012a9a8d95e451da7ac352bb3dfe0df4813a1fbeb5a1143"
+dependencies = [
+ "block2",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "rightkit-child-process",
  "windows-sys 0.61.2",
 ]
 

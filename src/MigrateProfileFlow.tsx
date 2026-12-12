@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowRight, Check, ShieldCheck } from "lucide-react";
 import { Flow } from "./Flow";
 import { ProfileFlowScreen } from "./ProfileScreens";
 import { afterPaint } from "./afterPaint";
-import { MIN_PASSWORD_CHARS } from "./keys";
+import { lockCount, MIN_PASSWORD_CHARS } from "./keys";
 import { passwordProblem, pqErrorText } from "./pqKeys";
 import {
   beginProfileMigration,
@@ -90,9 +90,11 @@ export function MigrateProfileFlow({
     setBusy(true);
     setError("");
     try {
+      const before = lockCount();
       await afterPaint();
+      if (lockCount() !== before) throw new Error("The profile locked. Try again.");
       const result = await beginProfileMigration(profile.id, password);
-      if (!mounted.current) return;
+      if (!mounted.current || before !== lockCount()) return;
       if (result.remainingLegacyWalletIds.length === 0) {
         onComplete({ profile: result.profile, legacyPasswordWalletIds: [] });
         return;
@@ -121,9 +123,11 @@ export function MigrateProfileFlow({
     setWalletBusyId(wallet.id);
     setWalletErrors(current => ({ ...current, [wallet.id]: "" }));
     try {
+      const before = lockCount();
       await afterPaint();
+      if (lockCount() !== before) throw new Error("The profile locked. Try again.");
       const result = await migrateLegacyWallet(profile.id, wallet.id, oldPassword);
-      if (!mounted.current) return;
+      if (!mounted.current || before !== lockCount()) return;
       const next = [...result.remainingLegacyWalletIds];
       setRemainingIds(next);
       if (next.length === 0 && migratedProfile) {

@@ -115,6 +115,45 @@
   background:var(--nav-top);
 }
 .app-shell .topbar-actions {gap:8px;flex-shrink:0}
+.header-control {
+  display:inline-flex;
+  flex:none;
+  align-items:center;
+  justify-content:center;
+  gap:7px;
+  min-height:34px;
+  padding:0 10px;
+  border:1px solid var(--border);
+  border-radius:var(--ir-radius-control);
+  background:transparent;
+  color:var(--nav-label);
+  font-size:13px;
+  font-weight:600;
+  white-space:nowrap;
+}
+.header-control:hover:not(:disabled) {color:var(--accent);background:var(--surface-hover);border-color:var(--accent-border)}
+.app-shell .topbar .connection-row {flex:none}
+.profile-flow-top.with-controls {position:sticky;top:0;z-index:2;background:var(--ground);padding-block:8px}
+.wallet-setup-controls {display:flex;align-items:center;gap:8px;margin-left:auto}
+@media (max-width:1090px) {
+  .app-shell .sidebar.is-expanded ~ .app-main .account-pill > strong {display:none}
+}
+@media (max-width:950px) {
+  .app-shell .sidebar.is-expanded ~ .app-main .connection-block {display:none}
+}
+@media (max-width:745px) {
+  .app-shell .topbar .connection-block,.app-shell .account-pill > strong {display:none}
+}
+@media (max-width:640px) {
+  .profile-flow-top.with-controls > span {display:none}
+  .profile-flow-top.with-controls .brand-lockup {width:125px}
+  .profile-flow-top.with-controls .brand-lockup small {padding-left:44px}
+}
+@media (max-width:460px) {
+  .header-control {padding:0 7px}
+  .header-control > span {display:none}
+}
+
 .app-shell .topbar .icon-button {color:var(--nav-label)}
 .app-shell .topbar .icon-button:hover {color:var(--accent);background:var(--surface-hover)}
 .app-shell .breadcrumb {font-size:14px;color:var(--muted);gap:12px}

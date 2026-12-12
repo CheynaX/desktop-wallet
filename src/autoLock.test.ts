@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes } from "./autoLock";
+import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIODS, readSystemLock, writeSystemLock, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes } from "./autoLock";
 
 const KEY = "iceroot.wallet.preview.lock-minutes";
 /** A device store holding `value` under the period's key, and nothing else. */
@@ -9,12 +9,12 @@ function storeWith(value: string | null, setItem: (key: string, value: string) =
 afterEach(() => { vi.unstubAllGlobals(); });
 
 test("reads each offered period exactly as stored", () => {
-  for (const minutes of LOCK_MINUTES) { storeWith(String(minutes)); expect(readLockMinutes()).toBe(minutes); }
+  for (const minutes of LOCK_PERIODS) { storeWith(String(minutes)); expect(readLockMinutes()).toBe(minutes); }
 });
 
 test("anything else stored gives five minutes", () => {
   expect(DEFAULT_LOCK_MINUTES).toBe(5);
-  for (const value of [null, "", "0", "2", "60", "-1", "1e1", "Infinity", "NaN", "never", "true"]) {
+  for (const value of [null, "", "0", "2", "61", "session ", "-1", "1e1", "Infinity", "NaN", "never", "true"]) {
     storeWith(value);
     expect(readLockMinutes()).toBe(5);
   }
@@ -46,10 +46,27 @@ test("stores the period as its number, and says when the device did not", () => 
 });
 
 test("parses only the offered periods, counts them in milliseconds, and names each one", () => {
+  expect(lockMs("session")).toBeNull();
   expect(parseLockMinutes("30")).toBe(30);
   expect(parseLockMinutes("31")).toBeNull();
   expect(parseLockMinutes(null)).toBeNull();
   for (const text of ["05", "5.0", " 5", "1.0", "3e1", "0x1E"]) expect(parseLockMinutes(text)).toBeNull();
-  expect(LOCK_MINUTES.map(lockMs)).toEqual([60_000, 300_000, 900_000, 1_800_000]);
-  expect(LOCK_PERIOD_WORDS).toEqual({ 1: "one minute", 5: "five minutes", 15: "fifteen minutes", 30: "thirty minutes" });
+  expect(LOCK_MINUTES.map(lockMs)).toEqual([60_000, 300_000, 900_000, 1_800_000, 3_600_000, 14_400_000, 28_800_000]);
+  expect(LOCK_PERIOD_WORDS).toEqual({ 1: "one minute", 5: "five minutes", 15: "fifteen minutes", 30: "thirty minutes", 60: "one hour", 240: "four hours", 480: "eight hours" });
+});
+
+test("system lock defaults on and only an explicit opt-out disables it", () => {
+  const key = "iceroot.wallet.preview.lock-on-sleep";
+  const setItem = vi.fn();
+  for (const value of [null, "", "1", "0", "false", "00"]) {
+    vi.stubGlobal("window", { localStorage: { getItem: (name: string) => name === key ? value : null, setItem } });
+    expect(readSystemLock()).toBe(value !== "0");
+  }
+  expect(writeSystemLock(false)).toBe(true);
+  expect(setItem).toHaveBeenLastCalledWith(key, "0");
+  expect(writeSystemLock(true)).toBe(true);
+  expect(setItem).toHaveBeenLastCalledWith(key, "1");
+  vi.stubGlobal("window", { get localStorage() { throw new Error("blocked"); } });
+  expect(readSystemLock()).toBe(true);
+  expect(writeSystemLock(false)).toBe(false);
 });

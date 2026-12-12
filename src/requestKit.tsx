@@ -5,6 +5,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { errorText } from "./network";
+import { useFlowReturn } from "./HeaderNavigation";
 import { ROOT_REF, rootRef, shownAsset, type AssetRef } from "./assetOps";
 import { readRelease, type AssetRelease } from "./chainReads";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -75,6 +76,7 @@ export function Unavailable({ title, what, onExit }: { title: string; what: stri
 
 /** A page's frame: a title with a way back, and what the page holds. */
 export function Section({ title, onExit, children, aside }: { title: string; onExit?: () => void; children: ReactNode; aside?: ReactNode }) {
+  useFlowReturn(onExit, !!onExit && !aside);
   return <section className="panel">
     <div className="panel-head"><h2>{title}</h2>{aside ?? (onExit && <button className="button button-secondary" onClick={onExit}>{copy.back}</button>)}</div>
     <div className="panel-body operation-panel">{children}</div>

@@ -87,6 +87,8 @@ export function formatRoot(units: string): string {
 export async function startProfile(page: Page, name = "Tester") {
   await page.goto("/");
   await page.getByRole("button", { name: "Create profile" }).click();
+  // Wait for the step heading to take focus before WebKit fills the profile name.
+  await expect(page.getByRole("heading", { name: "Profile", exact: true, level: 2 })).toBeFocused();
   await page.getByRole("textbox").first().fill(name);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Continue" }).click();

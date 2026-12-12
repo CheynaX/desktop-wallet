@@ -11,7 +11,9 @@ const transfer = {
   contact: recorded.blocks.blocks[0].producer,
 };
 
-async function openSend(page: Page) {
+const asset = { value: "9007199254740993001", currency: { decimals: 3, symbol: "GOLD", metadata: { asset_id: "a".repeat(64) } } };
+
+async function openSend(page: Page, withAsset = false) {
   await installBridge(page, { address: recorded.address, transfer });
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
   let spendable = "725684301000000000001";
@@ -29,7 +31,7 @@ async function openSend(page: Page) {
     if (path === "/account/details") return route.fulfill({ headers, json: { ...recorded.details, address } });
     if (path === "/account/balance") {
       const value = address === transfer.other ? spendable : "2000000000000000000";
-      return route.fulfill({ headers, json: { ...recorded.balance, balances: [{ ...recorded.balance.balances[0], value }] } });
+      return route.fulfill({ headers, json: { ...recorded.balance, balances: [{ ...recorded.balance.balances[0], value }, ...(withAsset ? [asset] : [])] } });
     }
     return route.fulfill({ headers, status: Object.hasOwn(responses, path) ? 200 : 404, json: responses[path] ?? {} });
   });
@@ -43,7 +45,7 @@ async function openSend(page: Page) {
   return (units: string) => { spendable = units; };
 }
 
-test("change sender, recalculate Send all on review and read the entire result in a short window", async ({ page }) => {
+test("change sender, recalculate Max on review and read the entire result in a short window", async ({ page }) => {
   const updateBalance = await openSend(page);
   const from = page.getByLabel("From wallet");
   await expect(from.locator("option")).toHaveCount(2);
@@ -60,10 +62,16 @@ test("change sender, recalculate Send all on review and read the entire result i
   await page.getByRole("group", { name: "My wallets" }).getByRole("button", { name: /Main wallet/ }).click();
   await expect(address).toHaveValue(recorded.address);
   await expect(error).toHaveCount(0);
-  await page.getByLabel(/^Memo/).fill("Transfer test");
-  await page.getByRole("button", { name: "Send all" }).click();
+  const max = page.getByRole("button", { name: "Max" });
   const amount = page.getByLabel("Amount in ROOT");
+  await max.click();
   await expect(amount).toHaveValue("725.683301000000000001");
+  await expect(page.getByText(/minus the 0\.001 ROOT network fee/)).toBeVisible();
+  const memo = page.getByLabel(/^Memo/);
+  await memo.fill("Transfer test");
+  await expect(review).toBeDisabled();
+  await expect(amount).toHaveValue("725.683301000000000001");
+  await expect(memo).toBeFocused();
   updateBalance("725684301000000000000");
   await review.click();
   await expect(amount).toHaveValue("725.683301");
@@ -76,7 +84,7 @@ test("change sender, recalculate Send all on review and read the entire result i
   await expect(facts).toContainText("725.684301 ROOT");
   await expect(facts).toContainText("0.001 ROOT");
   const calls = (await bridgeCalls(page)).map(c => c.command);
-  expect(calls.filter(c => c.endsWith("id_draft_transfer"))).toHaveLength(3);
+  expect(calls.filter(c => c.endsWith("id_draft_transfer"))).toHaveLength(4);
   expect(calls.filter(c => c.endsWith("id_draft_sign"))).toHaveLength(0);
   await page.getByRole("button", { name: "Sign and send" }).click();
   const result = page.locator(".flow-result");
@@ -98,6 +106,7 @@ test("change sender, recalculate Send all on review and read the entire result i
 test("each recipient has separate wallet and contact choices", async ({ page }) => {
   await openSend(page);
   await page.getByRole("button", { name: "Multiple recipients" }).click();
+  await expect(page.getByRole("button", { name: "Max" })).toBeDisabled();
   for (const [number, group, name, address] of [[1, "My wallets", /Reserve/, transfer.other], [2, "Contacts", /Harbour/, transfer.contact]] as const) {
     await page.getByRole("button", { name: "Choose from contacts and wallets for recipient " + number }).click();
     await expect(page.getByRole("group", { name: "Tracked wallets" }).getByRole("button", { name: /Studio/ })).toBeVisible();
@@ -109,4 +118,24 @@ test("each recipient has separate wallet and contact choices", async ({ page }) 
   const facts = page.getByLabel("What you sign");
   for (const address of [recorded.address, transfer.other, transfer.contact]) await expect(facts).toContainText(address);
   expect(await bridgeSent(page)).toEqual([]);
+});
+
+test("Max sends all units of the chosen asset and pays the fee separately in ROOT", async ({ page }) => {
+  await openSend(page, true);
+  await page.getByRole("button", { name: "Send from Assets" }).click();
+  await page.getByRole("button", { name: "Send GOLD" }).click();
+  await page.getByLabel("Recipient address").fill(transfer.other);
+  const max = page.getByRole("button", { name: "Max" });
+  await max.click();
+  await expect(page.getByLabel("Amount in GOLD")).toHaveValue("9007199254740993.001");
+  await expect(page.getByText(/The 0\.001 ROOT fee/)).toBeVisible();
+  expect(await bridgeSent(page)).toEqual([]);
+  await page.getByRole("button", { name: "Review transaction" }).click();
+  const facts = page.getByLabel("What you sign");
+  await expect(facts).toContainText("9007199254740993.001 GOLD");
+  await expect(facts).toContainText("0.001 ROOT");
+  await expect(facts).toContainText(asset.currency.metadata.asset_id);
+  await page.getByRole("button", { name: "Sign and send" }).click();
+  await expect(page.getByText(/9007199254740993\.001 GOLD sent/)).toBeVisible();
+  expect(await bridgeSent(page)).toMatchObject([{ asset: asset.currency.metadata.asset_id, outputs: [{ address: transfer.other, amount: asset.value }] }]);
 });

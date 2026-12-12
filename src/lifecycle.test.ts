@@ -659,12 +659,12 @@ test("tells the screens whether a key was open when the period ran out", () => {
   const lock = startInactivityLock(page, 1_000, onLocked);
   holdKey("wallet");
   vi.advanceTimersByTime(1_000);
-  expect(onLocked).toHaveBeenLastCalledWith(true);
+  expect(onLocked).toHaveBeenLastCalledWith(true, "idle");
   expect(anyOpen()).toBe(false);
   // Nothing open the next time.
   page.dispatchEvent(new Event("pointerdown"));
   vi.advanceTimersByTime(1_000);
-  expect(onLocked).toHaveBeenLastCalledWith(false);
+  expect(onLocked).toHaveBeenLastCalledWith(false, "idle");
   expect(onLocked).toHaveBeenCalledTimes(2);
   lock.stop();
 });
@@ -748,5 +748,46 @@ test("after a new period is set, each press starts that period again, not the on
   vi.advanceTimersByTime(1);
   expect(anyOpen()).toBe(false);
   expect(onLocked).toHaveBeenCalledTimes(2);
+  lock.stop();
+});
+
+test("session mode cancels timers, ignores blur, and still locks on reported sleep or session exit", () => {
+  vi.useFakeTimers();
+  const page = new EventTarget();
+  const onLocked = vi.fn();
+  const lock = startInactivityLock(page, lockMs(1), onLocked);
+  holdKey("wallet");
+  lock.restart(null);
+  page.dispatchEvent(new Event("keydown"));
+  page.dispatchEvent(new Event("blur"));
+  vi.advanceTimersByTime(48 * 3_600_000);
+  expect(anyOpen()).toBe(true);
+  expect(onLocked).not.toHaveBeenCalled();
+  lock.systemLock();
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenLastCalledWith(true, "system");
+  holdKey("wallet");
+  page.dispatchEvent(new Event("pagehide"));
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenLastCalledWith(true, "pagehide");
+  lock.restart(lockMs(1));
+  vi.advanceTimersByTime(lockMs(1));
+  expect(onLocked).toHaveBeenLastCalledWith(false, "idle");
+  lock.stop();
+  lock.systemLock();
+  page.dispatchEvent(new Event("pagehide"));
+  expect(onLocked).toHaveBeenCalledTimes(3);
+});
+
+test.each(["focus", "visibilitychange", "pointerdown", "keydown"])("a delayed timer cannot be bypassed on %s after sleep", event => {
+  vi.useFakeTimers();
+  const page = new EventTarget();
+  const onLocked = vi.fn();
+  const lock = startInactivityLock(page, lockMs(5), onLocked);
+  holdKey("wallet");
+  vi.setSystemTime(Date.now() + lockMs(5) + 1);
+  page.dispatchEvent(new Event(event));
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenCalledExactlyOnceWith(true, "idle");
   lock.stop();
 });

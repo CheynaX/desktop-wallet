@@ -104,9 +104,9 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.send-amount-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.send-amount-label label { font-size: 14px; font-weight: 600; }
-.send-amount-label .text-link { min-height: 24px; font-size: 14px; }
+.send-max { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.send-max .button { min-height: 43px; color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.send-max + small { overflow-wrap: anywhere; }
 .send-details .contact-picker h4 { margin: 7px 8px 4px; color: var(--muted); font-size: 13px; }
 .send-details .contact-picker button { font-size: 14px; overflow-wrap: anywhere; }
 .send-details .contact-picker small { font-size: 11px; }

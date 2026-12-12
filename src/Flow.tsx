@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, Check } from "lucide-react";
+import { useFlowReturn } from "./HeaderNavigation";
 import "./flow.css";
 
 export type FlowStep = { id: string; title: string; summary?: ReactNode };
@@ -59,6 +60,7 @@ function PaneContent({ active, children }: { active: boolean; children: ReactNod
 
 /** A page that folds into its place in a short, visible sequence. */
 export function Flow({ id: givenId, title, steps, current, onStep, onExit, exitLabel = "Cancel", children, outcome }: FlowProps) {
+  useFlowReturn(onExit);
   const madeId = useId();
   const id = givenId ?? madeId;
   const heading = useRef<HTMLHeadingElement>(null);

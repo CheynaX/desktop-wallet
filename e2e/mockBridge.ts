@@ -50,7 +50,7 @@ export async function bridgePageStorage(page: Page): Promise<string> {
 }
 
 type MockTransaction = { id: string; memo: string | null } & (
-  { outputs: { address: string; amount: string }[] } | { entries: { validator: string; basisPoints: number }[] }
+  { asset?: string; outputs: { address: string; amount: string }[] } | { entries: { validator: string; basisPoints: number }[] }
 );
 
 /** The transactions the mock accepted (none left the machine). */
@@ -187,7 +187,9 @@ function source(options: BridgeOptions) {
     if (!key) return fail("KeyReleased");
     const link = links.get(Number(args.link));
     if (!link?.pinned) return fail("ChainNotPinned");
-    const operation = kind === "transfer" ? { outputs: JSON.parse(String(args.outputs)) } : { entries: JSON.parse(String(args.entries)) };
+    const operation = kind === "transfer"
+      ? { outputs: JSON.parse(String(args.outputs)), ...(args.asset ? { asset: String(args.asset) } : {}) }
+      : { entries: JSON.parse(String(args.entries)) };
     const memo = (args.memo as string | null) ?? null;
     const id = hex(crypto.getRandomValues(new Uint8Array(32)));
     const handle = next();
@@ -246,6 +248,7 @@ function source(options: BridgeOptions) {
       unlockedVault = { profileId, password, profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds] };
       return { profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds] };
     },
+    configure_system_lock: () => null,
     profile_lock: () => {
       unlockedVault = null;
       keys.clear();
@@ -556,6 +559,7 @@ function source(options: BridgeOptions) {
     "plugin:iceroot|id_amount_parse": args => amountParse(String(args.text)),
     "plugin:iceroot|id_amount_format": args => amountFormat(String(args.baseUnits)),
     "plugin:iceroot|id_draft_transfer": args => draft(args, "transfer"),
+    "plugin:iceroot|id_draft_asset_transfer": args => draft(args, "transfer"),
     "plugin:iceroot|id_draft_vote": args => draft(args, "vote"),
     "plugin:iceroot|id_draft_sign": args => {
       const draft = drafts.get(Number(args.draft));

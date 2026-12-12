@@ -1,41 +1,50 @@
-// The auto-lock period: how long the wallet waits without a pointer or key press before it
-// releases every open key (lifecycle.ts, `startInactivityLock`). One period serves the device. The
-// lock starts before any profile opens, so the period is one of this device's preferences
-// (deviceSettings.ts), next to the sidebar's display preferences, and never in a profile's metadata.
-//
-// A stored value is used only when it is exactly one of the offered periods; a missing, unreadable
-// or other value gives the default. No period turns the lock off.
-
+// One device preference covers every profile. Only these choices are stored.
+// "session" removes the inactivity timer, never the manual or session-end lock.
 import { readSetting, writeSetting } from "./deviceSettings";
 
-/** The periods the holder can choose, in minutes. */
-export const LOCK_MINUTES = [1, 5, 15, 30] as const;
+export const LOCK_MINUTES = [1, 5, 15, 30, 60, 240, 480] as const;
 export type LockMinutes = (typeof LOCK_MINUTES)[number];
-
-/** The period when none is stored, or the stored one cannot be used. */
+export const LOCK_PERIODS = [...LOCK_MINUTES, "session"] as const;
+export type LockPeriod = (typeof LOCK_PERIODS)[number];
 export const DEFAULT_LOCK_MINUTES: LockMinutes = 5;
 
-/** The offered period that `text` names exactly ("1", "5", "15" or "30"), or null. */
-export function parseLockMinutes(text: string | null): LockMinutes | null {
-  return LOCK_MINUTES.find(minutes => String(minutes) === text) ?? null;
+export const LOCK_CHOICES: Readonly<Record<LockPeriod, string>> = {
+  1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes",
+  60: "1 hour", 240: "4 hours", 480: "8 hours", session: "Do not lock automatically",
+};
+
+export const LOCK_PERIOD_WORDS: Readonly<Record<LockMinutes, string>> = {
+  1: "one minute", 5: "five minutes", 15: "fifteen minutes", 30: "thirty minutes",
+  60: "one hour", 240: "four hours", 480: "eight hours",
+};
+
+/** Reject near misses and corrupted data rather than silently extending a session. */
+export function parseLockMinutes(text: string | null): LockPeriod | null {
+  return LOCK_PERIODS.find(period => String(period) === text) ?? null;
 }
 
-/** The period stored on this device, or the default. */
-export function readLockMinutes(): LockMinutes {
+export function readLockMinutes(): LockPeriod {
   try { return parseLockMinutes(readSetting("lockMinutes")) ?? DEFAULT_LOCK_MINUTES; }
   catch { return DEFAULT_LOCK_MINUTES; }
 }
 
-/** Stores the period on this device; false when the device did not store it. */
-export function writeLockMinutes(minutes: LockMinutes): boolean {
-  try { writeSetting("lockMinutes", String(minutes)); return true; }
+export function writeLockMinutes(period: LockPeriod): boolean {
+  try { writeSetting("lockMinutes", String(period)); return true; }
   catch { return false; }
 }
 
-/** The period in milliseconds, for the timer. */
-export function lockMs(minutes: LockMinutes): number {
-  return minutes * 60_000;
+export function readSystemLock(): boolean {
+  try { return readSetting("lockOnSleep") !== "0"; }
+  catch { return true; }
 }
 
-/** Each period in words, for sentences that name it. */
-export const LOCK_PERIOD_WORDS: Readonly<Record<LockMinutes, string>> = { 1: "one minute", 5: "five minutes", 15: "fifteen minutes", 30: "thirty minutes" };
+export function writeSystemLock(enabled: boolean): boolean {
+  try { writeSetting("lockOnSleep", enabled ? "1" : "0"); return true; }
+  catch { return false; }
+}
+
+export function lockMs(minutes: LockMinutes): number;
+export function lockMs(minutes: LockPeriod): number | null;
+export function lockMs(minutes: LockPeriod): number | null {
+  return minutes === "session" ? null : minutes * 60_000;
+}

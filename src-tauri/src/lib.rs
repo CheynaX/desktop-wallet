@@ -3001,6 +3001,7 @@ fn profile_create_in(
     validate_user_profile(&profile).map_err(VaultError::invalid_argument)?;
     tauri_plugin_iceroot::validate_new_password(&password).map_err(VaultError::from_plugin)?;
 
+    let generation = lock_vault_session(vault).generation;
     let state_file = data_dir.join(STATE_FILE_NAME);
     {
         let _guard = persistence_guard(lock)?;
@@ -3040,6 +3041,10 @@ fn profile_create_in(
         return Err(VaultError::profile_exists());
     }
 
+    let mut session = lock_vault_session(vault);
+    if session.generation != generation {
+        return Err(VaultError::vault_locked());
+    }
     write_vault_file(data_dir, &profile.id, &envelope)?;
     index.profiles.push(index_entry_from_profile(&profile));
     if let Err(error) = write_index_file(&state_file, &index) {
@@ -3047,7 +3052,6 @@ fn profile_create_in(
         return Err(error);
     }
 
-    let mut session = lock_vault_session(vault);
     session.generation = session.generation.saturating_add(1);
     session.clear_failures(&profile.id);
     session.unlocked = Some(UnlockedVault {
@@ -3082,10 +3086,11 @@ fn profile_unlock_in(
             "A profile reference has an invalid ID.",
         ));
     }
-    {
+    let generation = {
         let session = lock_vault_session(vault);
         session.check_backoff(profile_id, now)?;
-    }
+        session.generation
+    };
 
     let state_file = data_dir.join(STATE_FILE_NAME);
     let envelope = {
@@ -3137,6 +3142,10 @@ fn profile_unlock_in(
     recover_profile_keystores(ks_root, profile_id, payload.password_epoch)?;
 
     let mut session = lock_vault_session(vault);
+    // A lock during password derivation wins over a late unlock.
+    if session.generation != generation {
+        return Err(VaultError::vault_locked());
+    }
     session.clear_failures(profile_id);
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
@@ -3892,6 +3901,7 @@ fn profile_migrate_begin_in(
     }
     tauri_plugin_iceroot::validate_new_password(&new_password).map_err(VaultError::from_plugin)?;
 
+    let generation = lock_vault_session(vault).generation;
     let state_file = data_dir.join(STATE_FILE_NAME);
     let (legacy, keystore_candidates) = {
         let _guard = persistence_guard(lock)?;
@@ -3966,6 +3976,10 @@ fn profile_migrate_begin_in(
     else {
         return Err(VaultError::profile_not_found());
     };
+    let mut session = lock_vault_session(vault);
+    if session.generation != generation {
+        return Err(VaultError::vault_locked());
+    }
     write_vault_file(data_dir, profile_id, &envelope)?;
     index.legacy_profiles.remove(pos);
     index.profiles.push(index_entry_from_profile(&legacy));
@@ -3974,7 +3988,6 @@ fn profile_migrate_begin_in(
         return Err(error);
     }
 
-    let mut session = lock_vault_session(vault);
     session.clear_failures(profile_id);
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
@@ -4869,6 +4882,177 @@ impl tauri_plugin_iceroot::ProfileSource for SavedProfiles {
     }
 }
 
+// The webview owns the device preference. The host defaults to locking until it
+// hears otherwise. No callback or unlock state is persisted across app launches.
+#[derive(Default)]
+struct SystemLock {
+    disabled: bool,
+    notify: Option<tauri::ipc::Channel<()>>,
+    #[cfg(target_os = "linux")]
+    buses: Vec<gio::DBusConnection>,
+}
+
+#[tauri::command]
+fn configure_system_lock(
+    state: tauri::State<'_, Mutex<SystemLock>>,
+    enabled: bool,
+    notify: tauri::ipc::Channel<()>,
+) {
+    let mut settings = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    settings.disabled = !enabled;
+    settings.notify = Some(notify);
+}
+
+// A suspended webview may run no JavaScript until after wake. Drop native
+// secrets first, including any outstanding drafts, then close the UI session.
+fn system_lock(app: &tauri::AppHandle) {
+    let notify = {
+        let state = app.state::<Mutex<SystemLock>>();
+        let settings = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if settings.disabled {
+            return;
+        }
+        settings.notify.clone()
+    };
+    lock_vault_session(&app.state::<ProfileVault>().0).lock_now();
+    tauri_plugin_iceroot::lock_all(app);
+    if let Some(channel) = notify {
+        let _ = channel.send(());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn watch_system_lock(app: &tauri::AppHandle) {
+    use rightkit_power::{Event, Power};
+    let handle = app.clone();
+    let power = Power::spawn(move || {
+        if let Some(reader) = handle.try_state::<Power>() {
+            for event in reader.events() {
+                match event {
+                    Event::Locked => system_lock(&handle),
+                    Event::Suspending(ack) | Event::EndingSession(ack) => {
+                        system_lock(&handle);
+                        ack.done();
+                    }
+                    Event::Resumed | Event::Unlocked => {}
+                }
+            }
+        }
+    });
+    app.manage(power);
+}
+
+#[cfg(target_os = "linux")]
+fn watch_system_lock(app: &tauri::AppHandle) {
+    use gio::glib::{variant::ObjectPath, ToVariant, Variant};
+    use gio::{BusType, Cancellable, DBusCallFlags, DBusSignalFlags};
+    const LOGIN: &str = "org.freedesktop.login1";
+    const LOGIN_PATH: &str = "/org/freedesktop/login1";
+    const MANAGER_IFACE: &str = "org.freedesktop.login1.Manager";
+    const SESSION: &str = "org.freedesktop.login1.Session";
+    const FLAGS: DBusSignalFlags = DBusSignalFlags::NONE;
+    for bus in [BusType::System, BusType::Session] {
+        let handle = app.clone();
+        gio::bus_get(bus, None::<&Cancellable>, move |result| {
+            let Ok(conn) = result else { return };
+            handle
+                .state::<Mutex<SystemLock>>()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .buses
+                .push(conn.clone());
+            if bus == BusType::Session {
+                for name in [
+                    "org.freedesktop.ScreenSaver",
+                    "org.gnome.ScreenSaver",
+                    "org.cinnamon.ScreenSaver",
+                ] {
+                    let app = handle.clone();
+                    conn.signal_subscribe(
+                        Some(name),
+                        Some(name),
+                        Some("ActiveChanged"),
+                        None,
+                        None,
+                        FLAGS,
+                        move |_, _, _, _, _, args| {
+                            if args.get::<(bool,)>() == Some((true,)) {
+                                system_lock(&app);
+                            }
+                        },
+                    );
+                }
+                return;
+            }
+            let app = handle.clone();
+            conn.signal_subscribe(
+                Some(LOGIN),
+                Some(MANAGER_IFACE),
+                Some("PrepareForSleep"),
+                Some(LOGIN_PATH),
+                None,
+                FLAGS,
+                move |_, _, _, _, _, args| {
+                    if args.get::<(bool,)>() == Some((true,)) {
+                        system_lock(&app);
+                    }
+                },
+            );
+
+            // Resolve our own session, so another user locking theirs has no effect.
+            let session = conn.clone();
+            conn.call(
+                Some(LOGIN),
+                LOGIN_PATH,
+                MANAGER_IFACE,
+                "GetSession",
+                Some(&("auto",).to_variant()),
+                None,
+                DBusCallFlags::NONE,
+                5000,
+                None::<&Cancellable>,
+                move |reply| {
+                    let Some((path,)) = reply.ok().and_then(|args| args.get::<(ObjectPath,)>())
+                    else {
+                        return;
+                    };
+                    let app = handle.clone();
+                    session.signal_subscribe(
+                        Some(LOGIN),
+                        Some(SESSION),
+                        Some("Lock"),
+                        Some(&path),
+                        None,
+                        FLAGS,
+                        move |_, _, _, _, _, _| system_lock(&app),
+                    );
+                    session.signal_subscribe(
+                        Some(LOGIN),
+                        Some("org.freedesktop.DBus.Properties"),
+                        Some("PropertiesChanged"),
+                        Some(&path),
+                        Some(SESSION),
+                        FLAGS,
+                        move |_, _, _, _, _, args| {
+                            if let Some((_, changed, _)) =
+                                args.get::<(String, HashMap<String, Variant>, Vec<String>)>()
+                            {
+                                if changed.get("LockedHint").and_then(Variant::get) == Some(true) {
+                                    system_lock(&handle);
+                                }
+                            }
+                        },
+                    );
+                },
+            );
+        });
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -4903,7 +5087,13 @@ pub fn run() {
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .manage(PersistenceLock(shared_persistence_lock()))
         .manage(ProfileVault(shared_vault_session()))
+        .manage(Mutex::new(SystemLock::default()))
+        .setup(|app| {
+            watch_system_lock(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            configure_system_lock,
             load_app_state,
             save_app_state,
             save_keystore,
@@ -8488,6 +8678,11 @@ mod tests {
     #[test]
     fn v0_2_1_profile_round_trips_and_preserves_earlier_backups() {
         check_profile_upgrade("0.2.1");
+    }
+
+    #[test]
+    fn v0_2_2_profile_round_trips_and_preserves_earlier_backups() {
+        check_profile_upgrade("0.2.2");
     }
 
     fn check_profile_upgrade(version: &str) {
