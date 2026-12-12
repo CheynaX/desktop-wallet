@@ -3,7 +3,7 @@ import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "./chainTypes";
 import { WalletGovernance } from "./GovernancePage";
-import { formatShare } from "./WalletPages";
+import { formatShare, shortAddress } from "./WalletPages";
 import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -51,11 +51,11 @@ test("a tracked wallet's vote shows as the node reports it, read-only, with no w
   expect(vote.length).toBeGreaterThan(0);
   render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
 
-  // Each voted validator by name with its share, and below them the full address the list holds for that name.
+  // Each validator shows its name, vote share and the same shortened address as the directory.
   const listed = new Map(data.validators.map(validator => [validator.name, validator.address]));
   expect(vote.every(entry => listed.has(entry.validator))).toBe(true);
   expect(yourVote().getAllByRole("listitem").map(item => [item.querySelector("strong")?.textContent, item.querySelector("span")?.textContent, item.querySelector("code")?.textContent]))
-    .toEqual(vote.map(entry => [safeText(entry.validator), formatShare(entry.basisPoints), listed.get(entry.validator)]));
+    .toEqual(vote.map(entry => [safeText(entry.validator), formatShare(entry.basisPoints), shortAddress(listed.get(entry.validator)!)]));
   for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Open Voting$/]) expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.getByRole("heading", { name: "Validator directory" })).toBeTruthy();
 });
@@ -68,25 +68,31 @@ test("a voted name the validator list no longer holds shows no address, and priv
   const without = { ...data, validators: data.validators.filter(validator => validator.name !== gone.validator) };
   render(<WalletGovernance net={net} data={without} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} hideBalances />);
   expect(yourVote().getAllByRole("listitem").map(item => [item.querySelector("strong")?.textContent, item.querySelector("code")?.textContent ?? null]))
-    .toEqual([[safeText(gone.validator), null], ...others.map(entry => [safeText(entry.validator), listed.get(entry.validator)])]);
+    .toEqual([[safeText(gone.validator), null], ...others.map(entry => [safeText(entry.validator), shortAddress(listed.get(entry.validator)!)])]);
 });
 
-test("each voted validator's address shows whole and wraps on any screen", async () => {
+test("the full validator address appears on hover or expansion and wraps on any screen", async () => {
   const { wallet, data } = await trackedWallet();
   const { container } = render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
-  const addresses = [...container.querySelectorAll(".vote-current code")];
+  const addresses = [...container.querySelectorAll(".vote-current details > code")];
   expect(addresses.map(address => address.textContent)).toEqual(data.wallets[0].info.vote.map(entry => data.validators.find(validator => validator.name === entry.validator)?.address));
   for (const address of addresses) {
+    const details = address.closest("details")!;
+    const summary = details.querySelector("summary")!;
+    expect(summary.title).toBe(address.textContent);
+    expect(details.open).toBe(false);
+    fireEvent.click(summary);
+    expect(details.open).toBe(true);
     const elements: Element[] = [];
     for (let node: Element | null = address; node && node !== container; node = node.parentElement) elements.push(node);
     const declared = (...properties: string[]) => elements.flatMap(element => properties.flatMap(property => reachable(sheets, element, property, "screen")));
     expect(reachable(sheets, address, "overflow-wrap", "screen")).toContain("anywhere");
     // On a line of its own: the whole width of its item's flex row, which wraps.
-    const item = address.parentElement!;
+    const item = details.parentElement!;
     expect(item.tagName).toBe("LI");
     expect(reachable(sheets, item, "display", "screen")).toContain("flex");
     expect(reachable(sheets, item, "flex-wrap", "screen")).toContain("wrap");
-    expect(reachable(sheets, address, "flex-basis", "screen")).toContain("100%");
+    expect(reachable(sheets, details, "flex-basis", "screen")).toContain("100%");
     expect(declared("overflow-wrap", "word-wrap").filter(value => value !== "anywhere")).toEqual([]);
     expect(declared("white-space").filter(value => !["normal", "pre-wrap", "pre-line", "break-spaces"].includes(value))).toEqual([]);
     expect(declared("text-wrap", "text-wrap-mode").filter(value => !["wrap", "balance", "pretty", "stable"].includes(value))).toEqual([]);

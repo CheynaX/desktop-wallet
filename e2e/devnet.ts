@@ -107,6 +107,8 @@ export const TEST_PROFILE_PASSWORD = "a long test password 2026";
 /** Confirm the network step, set the profile password, and create the encrypted profile vault. */
 export async function completeProfilePassword(page: Page, password = TEST_PROFILE_PASSWORD) {
   await page.getByRole("button", { name: "Continue" }).click();
+  // Wait for the new step's heading to take focus before WebKit fills the first field.
+  await expect(page.getByRole("heading", { name: "Password & create", level: 2 })).toBeFocused();
   await page.getByLabel(/^Profile password/).fill(password);
   await page.getByLabel(/^Confirm profile password/).fill(password);
   await page.getByRole("checkbox").check();

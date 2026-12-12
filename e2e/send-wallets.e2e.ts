@@ -1,0 +1,112 @@
+// Offline transfer checks. Only the local bridge receives payment details.
+import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { checkNode, completeProfilePassword, openPage, startProfile } from "./devnet";
+import { bridgeCalls, bridgeSent, installBridge } from "./mockBridge";
+
+const recorded = JSON.parse(readFileSync(new URL("../src/test/heartwood-answers.json", import.meta.url), "utf8"));
+const transfer = {
+  other: recorded.validators.validators[0].address,
+  tracked: recorded.validators.validators[1].address,
+  contact: recorded.blocks.blocks[0].producer,
+};
+
+async function openSend(page: Page) {
+  await installBridge(page, { address: recorded.address, transfer });
+  const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
+  let spendable = "725684301000000000001";
+  const responses: Record<string, unknown> = {
+    "/network/list": recorded.list, "/network/configuration": recorded.configuration,
+    "/network/status": recorded.status, "/indexer/status": recorded.indexerStatus,
+    "/search/transactions": recorded.history, "/search/blocks": recorded.blocks,
+    "/validator/list": recorded.validators,
+  };
+  await page.route("**/api/**", async route => {
+    const request = route.request();
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    const path = new URL(request.url()).pathname.slice("/api".length);
+    const address = request.postDataJSON()?.account_identifier?.address;
+    if (path === "/account/details") return route.fulfill({ headers, json: { ...recorded.details, address } });
+    if (path === "/account/balance") {
+      const value = address === transfer.other ? spendable : "2000000000000000000";
+      return route.fulfill({ headers, json: { ...recorded.balance, balances: [{ ...recorded.balance.balances[0], value }] } });
+    }
+    return route.fulfill({ headers, status: Object.hasOwn(responses, path) ? 200 : 404, json: responses[path] ?? {} });
+  });
+  await startProfile(page);
+  await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
+  await completeProfilePassword(page);
+  await openPage(page, "Wallets");
+  await page.locator(".wallet-card").filter({ hasText: "Main wallet" }).click();
+  await page.locator(".wallet-band-actions").getByRole("button", { name: "Send", exact: true }).click();
+  await page.setViewportSize({ width: 1000, height: 560 });
+  return (units: string) => { spendable = units; };
+}
+
+test("change sender, recalculate Send all on review and read the entire result in a short window", async ({ page }) => {
+  const updateBalance = await openSend(page);
+  const from = page.getByLabel("From wallet");
+  await expect(from.locator("option")).toHaveCount(2);
+  await from.selectOption("second");
+  await expect(from).toHaveValue("second");
+  const address = page.getByLabel("Recipient address", { exact: true });
+  const review = page.getByRole("button", { name: "Review transaction" });
+  await address.fill("bad-address");
+  const error = page.locator("#send-recipient-error");
+  await expect(error).toBeVisible();
+  await expect(address).toHaveAttribute("aria-describedby", "send-recipient-error");
+  await expect(review).toBeDisabled();
+  await page.getByRole("button", { name: "Choose from contacts and wallets" }).click();
+  await page.getByRole("group", { name: "My wallets" }).getByRole("button", { name: /Main wallet/ }).click();
+  await expect(address).toHaveValue(recorded.address);
+  await expect(error).toHaveCount(0);
+  await page.getByLabel(/^Memo/).fill("Transfer test");
+  await page.getByRole("button", { name: "Send all" }).click();
+  const amount = page.getByLabel("Amount in ROOT");
+  await expect(amount).toHaveValue("725.683301000000000001");
+  updateBalance("725684301000000000000");
+  await review.click();
+  await expect(amount).toHaveValue("725.683301");
+  await expect(page.getByRole("alert").filter({ hasText: /balance or fee changed/i })).toBeVisible();
+  expect(await bridgeSent(page)).toEqual([]);
+  await review.click();
+  const facts = page.getByLabel("What you sign");
+  await expect(facts).toContainText(transfer.other);
+  await expect(facts).toContainText(recorded.address);
+  await expect(facts).toContainText("725.684301 ROOT");
+  await expect(facts).toContainText("0.001 ROOT");
+  const calls = (await bridgeCalls(page)).map(c => c.command);
+  expect(calls.filter(c => c.endsWith("id_draft_transfer"))).toHaveLength(3);
+  expect(calls.filter(c => c.endsWith("id_draft_sign"))).toHaveLength(0);
+  await page.getByRole("button", { name: "Sign and send" }).click();
+  const result = page.locator(".flow-result");
+  const id = result.locator("code");
+  const done = result.getByRole("button", { name: "Done" });
+  await expect(id).toHaveText(/^[0-9a-f]{64}$/);
+  expect(await bridgeSent(page)).toEqual([{ id: await id.innerText(), outputs: [{ address: recorded.address, amount: "725683301000000000000" }], memo: "Transfer test" }]);
+  for (const width of [1000, 760]) {
+    await page.setViewportSize({ width, height: 560 });
+    await done.scrollIntoViewIfNeeded();
+    await expect(done).toBeInViewport({ ratio: 0.99 });
+    await expect(id).toBeInViewport({ ratio: 0.99 });
+    expect(await result.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  await done.click();
+  await expect(page.locator(".wallet-detail-shell")).toContainText("Reserve");
+});
+
+test("each recipient has separate wallet and contact choices", async ({ page }) => {
+  await openSend(page);
+  await page.getByRole("button", { name: "Multiple recipients" }).click();
+  for (const [number, group, name, address] of [[1, "My wallets", /Reserve/, transfer.other], [2, "Contacts", /Harbour/, transfer.contact]] as const) {
+    await page.getByRole("button", { name: "Choose from contacts and wallets for recipient " + number }).click();
+    await expect(page.getByRole("group", { name: "Tracked wallets" }).getByRole("button", { name: /Studio/ })).toBeVisible();
+    await page.getByRole("group", { name: group }).getByRole("button", { name }).click();
+    await expect(page.getByLabel("Recipient " + number, { exact: true })).toHaveValue(address);
+    await page.getByLabel("Amount in ROOT for recipient " + number).fill("0.25");
+  }
+  await page.getByRole("button", { name: "Review transaction" }).click();
+  const facts = page.getByLabel("What you sign");
+  for (const address of [recorded.address, transfer.other, transfer.contact]) await expect(facts).toContainText(address);
+  expect(await bridgeSent(page)).toEqual([]);
+});

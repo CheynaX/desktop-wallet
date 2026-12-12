@@ -53,6 +53,9 @@ jobs:
           - os: ubuntu-24.04
             previous: '0.2.0'
             sha256: ea4a4224bcbb985f4edab8144ffeecdee4e50364012fdeaf0639fa010c09e862
+          - os: ubuntu-24.04
+            previous: '0.2.1'
+            sha256: de7125b72ccabb8c548cc89f0f83bb5dbe289656c4bb0f57680ae932a2322567
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -97,7 +100,7 @@ jobs:
           test ! -e "$data"
           install -d -m 700 "$data"
           install -m 600 "src/test/fixtures/upgrade-$PREVIOUS/app-state.json" "$data/app-state.json"
-          if [[ "$PREVIOUS" == 0.2.0 ]]; then
+          if [[ "$PREVIOUS" == 0.2.* ]]; then
             install -m 600 src/test/fixtures/upgrade-0.1.10/app-state.json "$data/app-state.pre-0.2.0.json"
           fi
           cp -a "$data" "$RUNNER_TEMP/wallet-before-upgrade"

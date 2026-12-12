@@ -37,7 +37,7 @@
     "src-tauri/Cargo.toml": [
       "[package]",
       "name = \"iceroot-wallet\"",
-      "version = \"0.2.1\"",
+      "version = \"0.2.2\"",
       "description = \"IceRoot desktop wallet shell\"",
       "authors = [\"IceRoot\"]",
       "edition = \"2021\"",
@@ -189,7 +189,7 @@
       "name": "iceroot-wallet-preview",
       "private": true,
       "license": "Apache-2.0",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "type": "module",
       "scripts": {
         "dev": "vite --host 127.0.0.1",
@@ -223,7 +223,7 @@
     "src-tauri/tauri.conf.json": {
       "$schema": "https://schema.tauri.app/config/2",
       "productName": "IceRoot Wallet",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "identifier": "network.iceroot.wallet",
       "build": {
         "beforeDevCommand": "npm run dev",
@@ -440,10 +440,10 @@
     ".github/scripts/README.md": "203b3de5bb0564c123aa9cd4b6fba367e3c9a15d59e8297762b17ae0b87e32a5",
     ".github/scripts/release-manifest.mjs": "b07301b4c9d0f66106d7ee3905712a4fdd449c09bb8f8409f4065543c306b683",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
-    ".github/workflows/linux-upgrade.yml": "f35a83c15175f314a78c23febe114845629453402db5800db9184a5ba3e3500f",
+    ".github/workflows/linux-upgrade.yml": "b89c21379cdde8e2f7e75e0ea2d50f4ebe1597c11492816f2acee74c4eeff2fe",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
-    "package-lock.json": "4def28c48ccab0a66a90d1c7e169c0c83265a724c390e77e476cdbad663d7d09",
-    "src-tauri/Cargo.lock": "c1951b08fb84fce34d4b8844baa7265ca8dc506571f953cf89a46c37a97734c2",
+    "package-lock.json": "2b2c6dbbbe2bb0a743913780b0960403144f58c02d6b4c25f47269046e77de2e",
+    "src-tauri/Cargo.lock": "9e92b0c323b71afa2459d59e40432dc4e451ea386f57e5a5c5bc6a6e6c025fb7",
     "src-tauri/tests/all_transaction_types_live.rs": "0cd7b89f484b86101c179e0f3464ba0acf0fd9f96754b4b0b0e1a269b53a0930",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
     "src-tauri/tests/validator_register.rs": "e6002dd8813ea5fd9806a10833dd38fc56e9918397dac7050582239d26cfc048"
@@ -676,7 +676,7 @@
     ],
     "app": {
       "name": "iceroot-wallet",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "dependencies": [
         "gio",
         "opener",

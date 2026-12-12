@@ -63,11 +63,8 @@ export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPage
 }
 
 /**
- * The selected wallet's current vote as the node reported it in the last read: each validator by
- * name, through `safeText`, with its share, and below them the full address that `validators`, the
- * network's validator list, holds for that name, through `safeText` and never shortened, in privacy
- * mode too. A name the list no longer holds shows no address. Read-only; Voting and Governance
- * both show it.
+ * Each share comes from the wallet's vote. Only display an address if the directory still
+ * lists that name. Expand the short address to inspect and copy the full value.
  */
 export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
   if (!view) return <p>Select a wallet that can be read on this network.</p>;
@@ -87,7 +84,10 @@ export function VoteEntries({ entries, validators }: {
         <ValidatorBadge address={address ?? validator} />
         <strong>{safeText(validator)}</strong>
         <span>{formatShare(basisPoints)}</span>
-        {address !== undefined && <code>{safeText(address)}</code>}
+        {address !== undefined && <details>
+          <summary title={safeText(address)} aria-label={`Address of ${safeText(validator)}`}><code>{safeText(shortAddress(address))}</code></summary>
+          <code>{safeText(address)}</code>
+        </details>}
       </li>;
     })}
   </ul>;
@@ -332,11 +332,14 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const { details, direction = "other", block } = record;
   const credit = recordCredit(record);
   const type = activityType(record, row);
+  const registration = type === "VALIDATOR_REGISTER";
   const kind = safeText(typeLabel(type));
   let units: bigint | undefined;
   let party: { text: string; address: string } | undefined;
   if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
   if (details.kind === "burn") units = BigInt(details.amount);
+  // The recorded fee includes the registration surcharge.
+  if (registration) units = record.fee;
   if (details.kind === "transfer" && details.recipients.length) {
     const received = direction === "received";
     const counted = received ? details.recipients.filter(entry => entry.address === own) : details.recipients;
@@ -353,7 +356,7 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const final = !block || credit ? "" : finality === null ? notFinalText(net) : finality ? "Final." : "Not final yet.";
   const status = block ? `confirmed in block ${block.height}${final ? ` · ${final}` : ""}` : "pending";
   const state = !block ? "Pending" : credit ? "Confirmed" : finality ? "Final" : "Not final";
-  return { record, kind, direction, credit, party, units, time, state, status, ...activitySymbol(type, direction) };
+  return { record, kind, direction, credit, registration, party, units, time, state, status, ...activitySymbol(type, direction) };
 }
 
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -535,7 +538,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           <span>{header("status", "Status")}</span>
           <span>{header("amount", "Amount")}</span>
         </div>
-        {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, Icon, tone }) =>
+        {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, registration, Icon, tone }) =>
           <div className="wt-entry" key={record.id}>
             <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar)}</time> :
               record.block ? `Block ${record.block.height.toLocaleString("en")}` : "—"}</span>
@@ -566,7 +569,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                   : <>
                     <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
                     <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
-                    <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
+                    <div><dt>{registration ? "Registration and network fee" : "Fee"}</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
                   </>}
                 {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
                 {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}

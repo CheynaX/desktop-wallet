@@ -232,6 +232,8 @@ export type AccountState = {
   readonly vote?: readonly { readonly validator: string; readonly basisPoints: number }[];
   /** The validator name when this account is a validator, or null. */
   readonly validatorName?: string | null;
+  /** The public name held by this account, whether or not it is a validator. */
+  readonly registeredName?: string;
   /** The height the answer was read at. */
   readonly height: number;
 };
@@ -425,6 +427,7 @@ export class HeartwoodReader {
       if (validator !== null && bp !== null && Number.isSafeInteger(bp) && bp >= 0) vote.push({ validator, basisPoints: bp });
     }
     const validatorObj = isRecord(details["validator"]) ? details["validator"] : null;
+    const name = details["name"];
     const validatorName = typeof validatorObj?.["name"] === "string"
       ? validatorObj["name"]
       : typeof details["validator_name"] === "string"
@@ -442,6 +445,7 @@ export class HeartwoodReader {
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
       vote,
       validatorName,
+      ...(details["address"] === address && typeof name === "string" && /^[a-z]{1,20}$/.test(name) ? { registeredName: name } : {}),
       height: stamp.height,
     };
   }

@@ -5,7 +5,7 @@
 // WHAT THIS PROVES: only the screens and the page's own logic: the create, receive, send and restore flows
 // call the commands in the right order with the right arguments, show what the (fake) draft says and handle
 // each answer. WHAT IT DOES NOT PROVE: any key, signature or transaction. No cryptography runs here: the
-// "keystore" is plain data, every key maps to the one public funded address, and the "sent" transaction is
+// "keystore" is plain data, keys map to public test addresses, and the "sent" transaction is
 // recorded and NEVER broadcast. The native side is proven by src-tauri/tests/native_flow.rs (restore and a live
 // transfer through the real plugin commands); the two are different proofs and neither stands in for the other.
 import type { Page } from "@playwright/test";
@@ -14,8 +14,10 @@ import type { Page } from "@playwright/test";
 export type BridgeCall = { readonly command: string; readonly args: Readonly<Record<string, string>> };
 
 export type BridgeOptions = {
-  /** The funded public address every mock key answers with, so balances and history are the node's own. */
+  /** The default funded public address mock keys answer with, so balances and history are the node's own. */
   readonly address: string;
+  /** Include a second signing wallet, a tracked wallet and a contact for offline transfer tests. */
+  readonly transfer?: { other: string; tracked: string; contact: string };
   /** Seed a signing wallet and return this plugin error for votes that include the named validator. */
   readonly voteRefusal?: {
     validator: string;
@@ -62,7 +64,7 @@ function source(options: BridgeOptions) {
   const store = window.localStorage;
   const calls: { command: string; args: Record<string, string> }[] = [];
   const sent: MockTransaction[] = [];
-  const keys = new Map<number, { index: number }>();
+  const keys = new Map<number, { index: number; address: string }>();
   const drafts = new Map<number, MockTransaction>();
   const signed = new Map<number, MockTransaction>();
   let counter = 0;
@@ -93,10 +95,10 @@ function source(options: BridgeOptions) {
     return fraction ? `${whole}.${fraction}` : `${whole}`;
   };
 
-  const info = (index: number) => {
+  const info = (index: number, address = options.address) => {
     const handle = next();
-    keys.set(handle, { index });
-    return { key: handle, address: options.address, publicKey };
+    keys.set(handle, { index, address });
+    return { key: handle, address, publicKey };
   };
   const stateKey = "bridge-app-state";
   const indexKey = "bridge-profile-index";
@@ -181,7 +183,8 @@ function source(options: BridgeOptions) {
   };
 
   function draft(args: Record<string, unknown>, kind: "transfer" | "vote") {
-    if (!keys.has(Number(args.key))) return fail("KeyReleased");
+    const key = keys.get(Number(args.key));
+    if (!key) return fail("KeyReleased");
     const link = links.get(Number(args.link));
     if (!link?.pinned) return fail("ChainNotPinned");
     const operation = kind === "transfer" ? { outputs: JSON.parse(String(args.outputs)) } : { entries: JSON.parse(String(args.entries)) };
@@ -189,7 +192,7 @@ function source(options: BridgeOptions) {
     const id = hex(crypto.getRandomValues(new Uint8Array(32)));
     const handle = next();
     drafts.set(handle, { id, ...operation, memo });
-    const preview = { id, kind, sender: options.address, nonce: "7", fee: "1000000000000000", feeFloor: "1000000000000000", memo: memo ?? "", operation, network: "devnet", chainId: link.chainId, genesisHash: link.genesisHash };
+    const preview = { id, kind, sender: key.address, nonce: "7", fee: "1000000000000000", feeFloor: "1000000000000000", memo: memo ?? "", operation, network: "devnet", chainId: link.chainId, genesisHash: link.genesisHash };
     return { draft: handle, preview: JSON.stringify(preview) };
   }
 
@@ -205,17 +208,27 @@ function source(options: BridgeOptions) {
       return theme;
     },
     profile_create: args => {
-      if (options.preview || options.voteRefusal) {
+      if (options.preview || options.voteRefusal || options.transfer) {
         const wallet = { id: "sample-wallet", name: "Main wallet", kind: "phrase", address: options.address, createdAt: "2026-12-01T12:00:00Z" };
-        args = { ...args, profile: { ...(args.profile as MockProfile), selectedWalletId: wallet.id, wallets: [wallet], contacts: options.preview?.contacts ?? [] } };
+        const wallets = [wallet];
+        const contacts = options.transfer
+          ? [{ id: "contact", name: "Harbour", address: options.transfer.contact, note: "" }]
+          : options.preview?.contacts ?? [];
+        if (options.transfer) {
+          wallets.push({ ...wallet, id: "second", name: "Reserve", address: options.transfer.other });
+          wallets.push({ ...wallet, id: "tracked", name: "Studio", address: options.transfer.tracked, kind: "watch" });
+        }
+        args = { ...args, profile: { ...(args.profile as MockProfile), selectedWalletId: wallet.id, wallets, contacts } };
       }
       const profile = args.profile as MockProfile;
       const password = text(args.password as number[]);
       if ([...password].length < 12) return fail("InvalidPassword");
       const index = readIndex();
       if (index.profiles.some(entry => entry.id === profile.id)) return fail("ProfileExists");
-      if (options.voteRefusal && !options.preview) {
-        store.setItem(`bridge-keystore/${profile.id}/${profile.wallets[0].id}`, keystoreText(WORDS.join(" "), password));
+      if ((options.voteRefusal || options.transfer) && !options.preview) {
+        for (const wallet of profile.wallets.filter(entry => entry.kind === "phrase")) {
+          store.setItem(`bridge-keystore/${profile.id}/${wallet.id}`, keystoreText(WORDS.join(" "), password));
+        }
       }
       const record: MockVaultRecord = { profile, password, legacyPasswordWalletIds: [] };
       writeVault(profile.id, record);
@@ -364,8 +377,9 @@ function source(options: BridgeOptions) {
       if (parsed.password !== unlockedVault.password) {
         return unlockedVault.legacyPasswordWalletIds.includes(walletId) ? fail("LegacyWalletPasswordRequired") : fail("WrongPasswordOrCorrupt");
       }
-      if (args.address !== options.address) return fail("WrongWallet");
-      return info(Number(args.index));
+      const address = options.transfer && walletId === "second" ? options.transfer.other : options.address;
+      if (args.address !== address) return fail("WrongWallet");
+      return info(Number(args.index), address);
     },
     vault_unlock_legacy_wallet: args => {
       const profileId = String(args.profileId);
@@ -533,10 +547,10 @@ function source(options: BridgeOptions) {
       const details = JSON.parse(String(args.details)) as { address: string; authentication: { state: string } };
       const handles = args.keys as number[];
       const held = handles.length === 1 ? keys.get(handles[0]!) : undefined;
-      if (!held || details.address !== options.address || details.authentication.state !== "key") {
+      if (!held || details.address !== held.address || details.authentication.state !== "key") {
         return fail("BuildRefused");
       }
-      const signer = info(held.index);
+      const signer = info(held.index, held.address);
       return { key: signer.key, address: signer.address, state: details.authentication.state, members: [] };
     },
     "plugin:iceroot|id_amount_parse": args => amountParse(String(args.text)),

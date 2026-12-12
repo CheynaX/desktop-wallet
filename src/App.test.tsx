@@ -3103,7 +3103,7 @@ test("the tracked wallet can read Names but must explicitly choose a signing wal
   render(<App />);
   await unlockFromChooser("Test profile");
   await screen.findByText(/^Read at block/, { selector: ".connection-note" });
-  const detail = await openWalletActions("Tracked");
+  const detail = await chooseFromWallets("Tracked");
   fireEvent.click(detail.getByRole("button", { name: "Names" }));
   const prompt = within(await screen.findByRole("region", { name: "Signing wallet required to manage names" }));
   expect(prompt.getByText("Tracked is view-only")).toBeTruthy();
@@ -3112,7 +3112,6 @@ test("the tracked wallet can read Names but must explicitly choose a signing wal
   fireEvent.click(prompt.getByRole("button", { name: "Use Main" }));
   await screen.findByRole("heading", { name: "Main", level: 2 });
   await vi.waitFor(() => expect(savedSelection("held")).toBe(true));
-  fireEvent.click(screen.getByRole("button", { name: "More wallet actions" }));
   fireEvent.click(screen.getByRole("button", { name: "Names" }));
   await screen.findByRole("button", { name: "Register a name" });
   expect(screen.queryByRole("region", { name: "Signing wallet required to manage names" })).toBeNull();

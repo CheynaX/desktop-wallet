@@ -64,7 +64,7 @@ import { APP_VERSION } from "./appVersion";
 import { canOpenPages } from "./openPage";
 import { checkForUpdate, openDownloadsReporting, type UpdateStatus } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
-import { heartwoodOf } from "./heartwoodNetwork";
+import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
 import type { PickedNetwork } from "./networks";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
@@ -681,11 +681,13 @@ export default function App() {
   function chooseWallet(id: string) {
     updateState(current => ({ ...current, selectedWalletId: id }));
   }
-  function openWallet(id: string) {
-    if (persisting || deletingNow.current || !activeProfile?.wallets.some(wallet => wallet.id === id)) return;
+  function openWallet(id: string, destination: "walletDetail" | "send" = "walletDetail") {
+    if (persisting || deletingNow.current || !activeProfile) return;
+    const wallet = activeProfile.wallets.find(wallet => wallet.id === id);
+    if (!wallet || (destination === "send" && wallet.kind !== "phrase")) return;
     chooseWallet(id);
     setOpenedWallet({ profileId: activeProfile.id, walletId: id });
-    navigate("walletDetail");
+    navigate(destination);
   }
   function openRowFlow(next: RowFlow) {
     rowFlow.current = { action: next, walletId: next.wallet.id };
@@ -1247,7 +1249,8 @@ export default function App() {
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
             : flowNet
-              ? <PqSendFlow key={selected.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
+              ? <PqSendFlow key={selected.id} profileId={activeProfile.id} selected={selected}
+                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(`burn ${ticker}`)
@@ -1487,6 +1490,7 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const account = data?.wallets.find(row => row.ref.id === selected?.id);
+  const registeredName = net && account && !state.hideBalances ? accountDetails(account.info)?.registeredName : undefined;
   const readable = !data || !!account;
   const canSign = selected?.kind === "phrase";
   const pageProps = net && data ? { net, data, fixedWallet: true, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
@@ -1497,6 +1501,7 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
         <EditableIcon name={selected.name} value={selected.icon} theme={state.theme} onSave={value => onSaveIcon(selected.id, value)} />
         <div>
           <div className="wallet-band-title"><h2>{selected.name}</h2><span>{networkName}</span>{!canSign && <span>View only</span>}</div>
+          {registeredName && <div className="wallet-band-name"><Tag size={16} aria-hidden="true" />Registered name <strong>{registeredName}</strong></div>}
           <div className="wallet-band-address">
             <code>{state.hideBalances ? "••••••••••••" : selected.address}</code>
             <button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button>
@@ -1508,6 +1513,7 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
           {readable && <button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button>}
           {canSign && net && account && !account.info.validatorName &&
             <button onClick={() => onNavigate("vote")}><Vote size={16} />{account.info.vote.length ? "Change Vote" : "Start voting"}</button>}
+          {readable && <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>}
           {readable && <button aria-label="More wallet actions" aria-expanded={showMore} aria-controls="wallet-actions"
             onClick={() => setShowMore(value => !value)}>More <ChevronDown size={15} /></button>}
           <div className="wallet-edit-actions">
@@ -1523,7 +1529,6 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
           <button onClick={() => onNavigate("swap")}><ArrowLeftRight size={16} /> Swap</button>
           <button onClick={() => onNavigate("keys")}><KeyRound size={16} /> Account keys</button>
         </>}
-        <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>
         <button onClick={() => onNavigate("validatorProfile")}><IdCard size={16} /> Validator profile</button>
         {isValidator && <button onClick={() => onNavigate("validatorDashboard")}><Gauge size={16} /> Validator dashboard</button>}
         {canSign && <button type="button" aria-disabled="true" aria-describedby={proposalReason}><Megaphone size={16} /> Proposal</button>}

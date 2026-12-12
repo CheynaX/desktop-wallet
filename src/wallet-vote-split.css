@@ -53,7 +53,7 @@
 }
 .split-legend i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
 .split-legend span { overflow-wrap: anywhere; }
-.split-legend strong { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
+.split-legend strong { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
 .split-legend .highlighted { background: var(--accent-soft); border-radius: 8px; }
 .split-legend .highlighted strong { color: var(--accent); }
 @container (min-width: 1000px) {
