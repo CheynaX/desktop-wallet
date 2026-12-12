@@ -134,7 +134,10 @@ function VoteFlow(props: VotePageProps & {
   </div>;
   if (!allowed) return page;
   return <WalletOperationFlow {...props} title={copy.voteTitle} form={vote.form} ready={ready}
-    voteTable={{ validators, replacesVote: identity.vote.length > 0 }}>
+    voteTable={{ reviewAddresses: <details className="vt-current">
+      <summary>Validator addresses · {vote.names.length}</summary>
+      <VoteEntries entries={vote.form.entries} validators={validators} />
+    </details> }}>
     {page}
   </WalletOperationFlow>;
 }
