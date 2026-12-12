@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { VotePage, voteGuidance } from "./VotePage";
-import { testOperationScreen } from "./test/operationScreen";
+import { testOperationScreen, transactionId } from "./test/operationScreen";
 
 afterEach(cleanup);
 
@@ -24,9 +24,50 @@ test("voting requires the network minimum and reviews the exact shares", async (
   fireEvent.click(screen.getByRole("checkbox", { name: /^balsam/ }));
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await screen.findByRole("button", { name: "Sign and send" });
-  expect(within(screen.getByLabelText("What you sign")).getAllByText("5000 basis points")).toHaveLength(2);
-  expect(screen.getByText("Validator addresses · 2").closest("details")?.textContent).toContain("address of alder");
+  const review = within(screen.getByLabelText("What you sign"));
+  const toggle = review.getByRole("button", { name: "View all 2 validators", expanded: false });
+  expect(review.queryByRole("list")).toBeNull();
+  expect(review.getByText("50%").textContent).toContain("per validator");
+  expect(review.getByText(transactionId)).toBeTruthy();
+  expect(review.getByText("This replaces your current vote.")).toBeTruthy();
+  fireEvent.click(toggle);
+  const breakdown = review.getByRole("region", { name: "Validator shares and addresses" });
+  expect(toggle.getAttribute("aria-controls")).toBe(breakdown.id);
+  expect(within(breakdown).getAllByText("5000 basis points")).toHaveLength(2);
+  expect(within(breakdown).getByText("address of alder")).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(review.queryByRole("list")).toBeNull();
   expect(command).toHaveBeenCalledWith("id_draft_vote", { link: 3, key: 2, entries: JSON.stringify(entries), memo: null });
+  expect(command.mock.calls.map(call => call[0])).not.toContain("id_draft_sign");
+});
+
+test("a rounded split follows the checked draft order and matches addresses by name", async () => {
+  const draft = [
+    { validator: "cedar", basisPoints: 3333 },
+    { validator: "balsam", basisPoints: 3333 },
+    { validator: "alder", basisPoints: 3334 },
+  ];
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries: draft } }, "testnet");
+  props.operations.votingOptions.mockResolvedValue({
+    ...options, validators: [...options.validators, { name: "cedar", address: "address of cedar" }],
+    identity: { ...options.identity, vote: [] },
+  });
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  for (const name of [/^alder/, /^balsam/, /^cedar/]) fireEvent.click(screen.getByRole("checkbox", { name }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByText("33.33%–33.34%")).toBeTruthy();
+  expect(review.getByText("testnet · Chain 17668")).toBeTruthy();
+  expect(review.getByText("0.000000000000001").textContent).toContain("tROOT");
+  expect(review.queryByText(/replaces your current vote/)).toBeNull();
+  fireEvent.click(review.getByRole("button", { name: "View all 3 validators" }));
+  const items = review.getAllByRole("listitem");
+  expect(items).toHaveLength(3);
+  expect(within(items[0]).getByText("address of cedar")).toBeTruthy();
+  expect(within(items[0]).getByText("33.33%")).toBeTruthy();
+  expect(within(items[2]).getByText("address of alder")).toBeTruthy();
+  expect(within(items[2]).getByText("3334 basis points")).toBeTruthy();
   expect(command.mock.calls.map(call => call[0])).not.toContain("id_draft_sign");
 });
 

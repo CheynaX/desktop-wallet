@@ -10,6 +10,7 @@ import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
+import { VoteReview, type VoteContext } from "./VoteReview";
 import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { operationMessage, safeText } from "./walletData";
@@ -48,7 +49,7 @@ type FlowProps = OperationScreenProps & {
   /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
   sentSummary?: (total: string) => string;
   /** The vote table supplies its own submit button and needs the full content width before review. */
-  voteTable?: { reviewAddresses: ReactNode };
+  voteTable?: VoteContext;
 };
 
 export function WalletOperationFlow(props: FlowProps) {
@@ -194,8 +195,9 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
-      <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} />
-      {voteTable?.reviewAddresses}
+      {voteTable && view.review.kind === "transaction" && view.review.preview.kind === "vote" && view.review.details.rows.length > 0
+        ? <VoteReview review={view.review} {...voteTable} />
+        : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} />}
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" onClick={confirm}>{copy.sendAgain}</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
