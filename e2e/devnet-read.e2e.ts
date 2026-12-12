@@ -51,6 +51,7 @@ test("a followed funded account shows balance, history, newest blocks and valida
   await page.locator(".scope-picker").getByRole("button", { name: /Funded/ }).click();
   await expect(page.locator(".portfolio-hero h2")).toHaveText(`${formatRoot(units)} ROOT`);
   await expect(page.locator(".block-list li").first()).toContainText(/^Block [\d,]+ · \d+ transactions? · by tice1/);
+  await page.locator(".wt-account-facts summary").click();
   await expect(page.getByText("Known to the chain")).toBeVisible();
   await expect(page.getByRole("button", { name: /^(Send|Receive|Vote|Start voting|Change Vote)$/ })).toHaveCount(0);
 
@@ -61,7 +62,11 @@ test("a followed funded account shows balance, history, newest blocks and valida
   const rows = detail.locator(".wt-entry summary");
   await expect(rows).toHaveCount(Math.min(history.total_count, 25));
   await expect(rows.first()).toHaveAttribute("title", /^confirmed in block \d+/);
-  await expect(rows.filter({ hasText: "Not final: this network has no finality." }).first()).toBeVisible();
+  const status = await ask(request, net.relay, "/network/status", {});
+  const finality = status.metadata.finalized_height === undefined
+    ? /Not final: this network has no finality\./
+    : /(?:Final|Not final yet)\./;
+  await expect(rows.first()).toHaveAttribute("title", finality);
 
   // The block-1 genesis credit is the account's oldest record, so on a chain that has grown it is on the last page,
   // not the first. The indexer says how many pages there are and that its oldest record is in block 1; the page then
@@ -87,7 +92,9 @@ test("a followed funded account shows balance, history, newest blocks and valida
 
   // The Assets tab opens the full asset view for this wallet.
   await detail.getByRole("button", { name: "Assets", exact: true }).click();
-  await expect(page.locator(".wt-currency .asset-row")).toContainText(`${formatRoot(units)} ROOT`);
+  const assets = page.locator(".wt-currency");
+  await expect(assets.locator(".asset-row")).toContainText(`${formatRoot(units)} ROOT`);
+  await assets.getByText("Account details", { exact: true }).click();
   await expect(page.getByText("Authentication")).toBeVisible();
 
   // Walk the full relay list and match each listed validator across the directory pages.
