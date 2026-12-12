@@ -13,12 +13,22 @@
 import { heartwoodOf } from "./heartwoodNetwork";
 import { addressProblemFor } from "./heartwood";
 import { Amount } from "./amount";
-import type { AccountInfo, Network, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
+import type { AccountInfo, Network, Page, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
+
+/**
+ * Request guards and validator sessions return already formatted refusal messages.
+ * Mask only their held amount at render time so toggling privacy updates an open
+ * error too. Transaction amounts, fees and signing status must stay readable.
+ */
+export function operationMessage(text: string, hideBalances = false): string {
+  return hideBalances ? text.replace(/(account holds )\d[\d.,]*/g, "$1••••") : text;
+}
+
 /** A wallet of the profile to read, as storage.ts keeps it. */
-export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
+export type WalletRef = { readonly id: string; readonly name: string; readonly address: string; readonly icon?: string };
 
 /** One wallet as the pages show it. */
 export type WalletView = {
@@ -57,14 +67,27 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
     if (problem) unreadable.push({ ref, problem });
     else readable.push(ref);
   }
-  const wallets = await Promise.all(
+  // Share an address lookup only within this read. Each block, profile or manual refresh starts fresh.
+  const accounts = new Map<string, Promise<AccountInfo>>();
+  const readingWallets = Promise.all(
     readable.map(async (ref) => {
       // An address the chain has never seen reads as an empty account, not as an error.
-      const info = await net.accounts.get(ref.address);
+      let lookup = accounts.get(ref.address);
+      if (!lookup) {
+        lookup = net.accounts.get(ref.address);
+        accounts.set(ref.address, lookup);
+      }
+      const info = await lookup;
       return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
     }),
   );
-  const validators = await readDirectory(net);
+  // Overlap the first directory page with the accounts. Observe an early page failure immediately,
+  // but keep account errors first and never request further pages if an account failed.
+  const firstPage = Promise.allSettled([directoryPage(net, 1)]);
+  const wallets = await readingWallets;
+  const [first] = await firstPage;
+  if (first.status === "rejected") throw first.reason;
+  const validators = await readDirectory(net, first.value);
   return { wallets, unreadable, validators, height };
 }
 
@@ -72,6 +95,10 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
 const DIRECTORY_PAGE = 100;
 /** The most validators the directory read takes: as many as the SDK's vote snapshot reads. */
 const MAX_DIRECTORY = 2_000;
+
+async function directoryPage(net: Network, page: number): Promise<Page<ValidatorInfo>> {
+  return net.validators.list({ page, limit: DIRECTORY_PAGE });
+}
 
 /**
  * Every registered validator in the order the node lists them, with each guard of the SDK's own
@@ -81,10 +108,10 @@ const MAX_DIRECTORY = 2_000;
  * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
  * so at most 2,001 pages are asked for.
  */
-async function readDirectory(net: Network): Promise<ValidatorInfo[]> {
+async function readDirectory(net: Network, first: Page<ValidatorInfo>): Promise<ValidatorInfo[]> {
   const byName = new Map<string, ValidatorInfo>();
   for (let page = 1; ; page += 1) {
-    const listing = await net.validators.list({ page, limit: DIRECTORY_PAGE });
+    const listing = page === 1 ? first : await directoryPage(net, page);
     if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
     const before = byName.size;
     for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
-import { ArrowDownLeft, ArrowUpRight, Check, FileKey, ScanEye, Tag, Trash2 } from "lucide-react";
+import { WalletIcon } from "./WalletIcon";
+import { useEffect, useId, useRef } from "react";
+import { ArrowRight, Check, FileKey, ScanEye, Tag, Trash2, Wallet2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
 import { DescribedButton } from "./DescribedButton";
 import type { WalletReference } from "./storage";
@@ -26,11 +27,6 @@ const DELETE_ADDRESS_DESCRIPTION = "Shows what is deleted and asks to confirm, t
 
 /** How each kind of wallet reference is labelled. */
 export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked" };
-
-/** Up to two initials of `value`, from its first two words. */
-export function initials(value: string): string {
-  return value.trim().split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("");
-}
 
 /** One line of the Settings wallet list: a wallet, the kind text under its name, and the lines nested under it. */
 export type SettingsLine = { readonly wallet: WalletReference; readonly kind: string; readonly nested: readonly SettingsLine[] };
@@ -66,18 +62,8 @@ export type SettingsWalletsProps = {
   readonly selectedId: string | null;
   /** Makes a wallet the one in use, from its line's Use or Track. */
   readonly onChoose: (id: string) => void;
-  /**
-   * The ids of the wallets the last network read returned, while connected; null while not
-   * connected or before the first read. A recovery-phrase line offers Receive while this is null or
-   * holds its id, so never for a wallet the connected network could not read, or has not read yet.
-   */
-  readonly readIds: ReadonlySet<string> | null;
-  /** Whether a transfer can be prepared now: Send is offered only then. */
-  readonly sendable: boolean;
-  /** Makes a wallet the one in use, then opens Receive for it. */
-  readonly onReceive: (id: string) => void;
-  /** Makes a wallet the one in use, then opens Send from it. */
-  readonly onSend: (id: string) => void;
+  /** Selects this wallet and opens its detail screen. */
+  readonly onOpen: (id: string) => void;
   /** Opens the rename of this wallet. */
   readonly onRename: (wallet: WalletReference) => void;
   /** Opens Delete this wallet for this wallet, which shows what is deleted and asks to confirm. */
@@ -104,15 +90,12 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
 };
 
 /**
- * One wallet's line: its initials, hidden from screen readers; its full name as a heading, with the
+ * Each wallet row has a decorative badge and its full name as a heading, with the
  * in-use status read after the name; its kind; and its buttons. The line in use shows the status in
  * place of its first button: "Tracking" on a tracked address, "In use" on any other kind. A
- * recovery-phrase wallet not in use offers Use, and a tracked address Track. A recovery-phrase
- * wallet then offers Receive and Send, as `readIds` and `sendable` allow, and Recovery phrase when
- * `offered` holds its own id; a recovery-phrase wallet and a tracked address offer Rename; every
- * line ends with Delete wallet. Every button acts on this line's wallet, and none shows an address. When
- * Receive or Send goes while it holds focus, as `readIds` and `sendable` change, the line's heading
- * takes focus.
+ * recovery-phrase wallet not in use offers Use, and a tracked address Track. Every line opens its
+ * own wallet and offers Rename and Delete wallet. Only a wallet with its own offer in `offered`
+ * can also show its recovery phrase. No line shows an address.
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
@@ -121,21 +104,8 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
   const Heading = level === 3 ? "h3" : "h4";
   const status = tracked ? "Tracking" : "In use";
   const StatusIcon = tracked ? ScanEye : Check;
-  // React runs a ref's cleanup before it removes the element, while the element still holds any
-  // focus it had; the callback is stable, so the cleanup runs only on removal. Once that commit is
-  // in the page, the heading takes the focus the removed button held.
-  const focusLost = useRef(false);
-  const keepsFocus = useCallback((button: HTMLButtonElement | null) => {
-    if (!button) return;
-    return () => { if (button === document.activeElement) focusLost.current = true; };
-  }, []);
-  useLayoutEffect(() => {
-    if (!focusLost.current) return;
-    focusLost.current = false;
-    actions.headings.get(wallet.id)?.focus();
-  });
   return <div className="settings-wallets-line">
-    <span className="wallet-avatar" aria-hidden="true">{initials(wallet.name)}</span>
+    <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={wallet.name} value={wallet.icon} /></span>
     <div className="settings-wallets-name">
       <Heading tabIndex={-1} ref={element => { if (element) actions.headings.set(wallet.id, element); else actions.headings.delete(wallet.id); }}>
         {wallet.name}{inUse && <span className="settings-wallets-hidden">{`, ${status}`}</span>}
@@ -150,10 +120,9 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
             <StatusIcon size={16} aria-hidden="true" />{tracked ? "Track" : "Use"}
           </button>
         </li>}
-      {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight} ref={keepsFocus}
-        description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
-      {(actions.readIds === null || actions.readIds.has(wallet.id)) && <DescribedButton label="Receive" name={`Receive, ${wallet.name}`} icon={ArrowDownLeft} ref={keepsFocus}
-        description={inUse ? "Opens Receive for this wallet." : "Makes it the wallet in use, then opens Receive for it."} onClick={() => actions.onReceive(wallet.id)} />}
+      <DescribedButton label="Open wallet" name={`Open wallet, ${wallet.name}`} icon={ArrowRight}
+        description={inUse ? "Opens this wallet’s activity and actions." : "Selects this wallet and opens its activity and actions."}
+        onClick={() => actions.onOpen(wallet.id)} />
       {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${wallet.name}`} icon={FileKey}
         description="Asks for your profile password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
       <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
@@ -192,8 +161,8 @@ export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
   if (!wallets.length) return null;
   const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
-    <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}>Wallets</h2></div>
-    <p className="settings-copy">Send, Burn, Names and Voting sign from the wallet in use when it comes from a recovery phrase. A tracked address is view-only and can still show Receive, balances, activity and read-only network data.</p>
+    <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}><Wallet2 aria-hidden="true" size={19} /> Wallets</h2></div>
+    <p className="settings-copy">Choose Use or Track to set the default wallet. Open a wallet to view its activity, assets and available actions. Tracked wallets cannot sign transactions.</p>
     <ul role="list" className="settings-wallets-list">
       {settingsLines(wallets).map(line => <li key={line.wallet.id}>
         <WalletLine line={line} level={3} actions={actions} />

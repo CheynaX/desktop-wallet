@@ -8,7 +8,6 @@ import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundName } from "./Background";
 import { Flow } from "./Flow";
-import { IceLandscape } from "./Illustrations";
 import type { ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
@@ -30,7 +29,13 @@ export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = fals
 /** `banner`, when given, shows above the screen's content: an app-wide notice, such as an alert. */
 export function OnboardingFrame({ theme, banner, children }: { theme: "light" | "dark"; banner?: ReactNode; children: ReactNode }) {
   return <div className="onboarding-shell" data-theme={theme}>
-    <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">POST-QUANTUM ASSET CONTINUITY</span><p>Build on ice. Root when you’re ready.</p></div></aside>
+    <aside className="onboarding-aside">
+      <div className="onboarding-brand"><Brand /></div>
+      <div className="onboarding-art-copy">
+        <span className="eyebrow">POST-QUANTUM ASSET CONTINUITY</span>
+        <p>Build on ice. Root when you’re ready.</p>
+      </div>
+    </aside>
     <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">v{APP_VERSION}</span></div><div className="onboarding-inner">{banner}{children}</div></div>
   </div>;
 }
@@ -42,6 +47,14 @@ const welcomePoints = [
 ];
 
 export type RemoveProfileAuth = { readonly password?: string; readonly forceConfirmName?: string };
+
+/** Keep the chosen portrait, but never derive initials or an accessible label from a hidden name. */
+export function LockedProfileAvatar({ profile, className }: { profile: ProfileSummary; className: string }) {
+  if (profile.hideName && !profile.avatarId) {
+    return <span className={`profile-avatar ${className}`} aria-hidden="true"><Lock size="45%" /></span>;
+  }
+  return <Avatar avatarId={profile.avatarId} name={profile.hideName ? "" : profile.name} className={className} />;
+}
 
 export function ProfileChooser({
   theme,
@@ -69,14 +82,20 @@ export function ProfileChooser({
   const [draft, setDraft] = useState("");
   const [forgotPassword, setForgotPassword] = useState(false);
   const [confirmName, setConfirmName] = useState("");
+  const [showName, setShowName] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
   const passwordField = useRef<HTMLInputElement>(null);
 
+  const hidden = profiles.filter(profile => profile.hideName);
+  const label = (profile: ProfileSummary) => !profile.hideName ? profile.name
+    : hidden.length === 1 ? "Hidden profile" : `Hidden profile ${hidden.findIndex(entry => entry.id === profile.id) + 1}`;
+
   function startAction(kind: "rename" | "remove", profile: ProfileSummary) {
     setAction({ kind, profile });
     setStep(1);
-    setDraft(profile.name);
+    setDraft(kind === "rename" && !profile.hideName ? profile.name : "");
+    setShowName(false);
     setForgotPassword(profile.requiresMigration);
     setConfirmName("");
     setSaveError("");
@@ -99,7 +118,7 @@ export function ProfileChooser({
     if (action.kind === "remove") {
       if (forgotPassword || action.profile.requiresMigration) {
         if (confirmName.trim() !== action.profile.name) {
-          setSaveError(`Type "${action.profile.name}" exactly to remove this profile.`);
+          setSaveError("Type the exact profile name to remove this profile.");
           return;
         }
       } else if (!password) {
@@ -133,34 +152,41 @@ export function ProfileChooser({
     const removing = action.kind === "remove";
     const useNameConfirm = removing && (forgotPassword || profile.requiresMigration);
     const nameMatches = confirmName.trim() === profile.name;
+    const confirmationName = !profile.hideName || showName ? profile.name : null;
     return <ProfileFlowScreen theme={theme} backgroundId={profile.backgroundId} backgroundMotion={profile.backgroundMotion} banner={banner}>
       <Flow title={removing ? "Remove profile" : "Rename profile"} current={step}
         steps={removing
-          ? [{ id: "profiles", title: "Profiles", summary: profile.name }, { id: "remove", title: "Remove profile" }]
-          : [{ id: "profiles", title: "Profiles", summary: profile.name }, { id: "name", title: "New name", summary: draft.trim() }, { id: "review", title: "Confirm" }]}
+          ? [{ id: "profiles", title: "Profiles", summary: label(profile) }, { id: "remove", title: "Remove profile" }]
+          : [{ id: "profiles", title: "Profiles", summary: label(profile) }, { id: "name", title: "New name", summary: draft.trim() }, { id: "review", title: "Confirm" }]}
         onStep={busy ? undefined : next => next === 0 ? setAction(null) : setStep(next)} onExit={busy ? undefined : () => setAction(null)}>
         <div className="profile-flow-content" aria-busy={busy}>
           {removing ? <form onSubmit={saveAction}>
             <span className="profile-flow-emblem profile-flow-emblem-danger"><Trash2 size={26} /></span>
-            <h2>Remove {profile.name}?</h2>
+            <h2>Remove {label(profile)}?</h2>
             <p className="profile-flow-lead">This removes the encrypted profile vault, its saved data, and any stored wallet keystores from this device.</p>
             <dl className="profile-flow-review">
-              <div><dt>Profile</dt><dd>{profile.name}</dd></div>
+              <div><dt>Profile</dt><dd>{label(profile)}</dd></div>
               <div><dt>Network</dt><dd>{profile.networkLabel}</dd></div>
             </dl>
             <p className="profile-flow-note">Any wallets in this profile will only be recoverable using their written recovery phrases. This cannot be undone.</p>
             {useNameConfirm ? (
-              <label className="field">
-                <span>Type {profile.name} to confirm removal</span>
-                <input
-                  key="confirm-name"
-                  value={confirmName}
-                  disabled={busy}
-                  onChange={event => setConfirmName(event.target.value)}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
+              <>
+                <label className="field">
+                  <span>Type {confirmationName ?? "the profile name"} to confirm removal</span>
+                  <input
+                    key="confirm-name"
+                    value={confirmName}
+                    disabled={busy}
+                    onChange={event => setConfirmName(event.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                {profile.hideName && <button type="button" className="text-link profile-remove-fallback"
+                  aria-expanded={showName} disabled={busy} onClick={() => setShowName(!showName)}>
+                  {showName ? "Hide name" : "Show name"}
+                </button>}
+              </>
             ) : (
               <label className="field">
                 <span>Profile password</span>
@@ -175,6 +201,7 @@ export function ProfileChooser({
                 onClick={() => {
                   setForgotPassword(current => !current);
                   setConfirmName("");
+                  setShowName(false);
                   setSaveError("");
                 }}
               >
@@ -195,7 +222,7 @@ export function ProfileChooser({
             <div className="profile-flow-actions"><button className="button button-ghost" type="button" onClick={() => setAction(null)}><ArrowLeft size={16} /> Profiles</button><button className="button button-primary" type="submit" disabled={!draft.trim()}>Continue <ArrowRight size={16} /></button></div>
           </form> : <form onSubmit={saveAction}>
             <h2>Confirm the new name.</h2>
-            <dl className="profile-flow-review"><div><dt>Current name</dt><dd>{profile.name}</dd></div><div><dt>New name</dt><dd>{draft.trim()}</dd></div></dl>
+            <dl className="profile-flow-review"><div><dt>Current name</dt><dd>{label(profile)}</dd></div><div><dt>New name</dt><dd>{draft.trim()}</dd></div></dl>
             <label className="field">
               <span>Profile password</span>
               <input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} />
@@ -218,9 +245,9 @@ export function ProfileChooser({
       {!profiles.length && <ul className="welcome-points">{welcomePoints.map(point => <li key={point.title}><span className="welcome-point-icon" aria-hidden="true"><point.icon size={17} /></span><span><strong>{point.title}</strong><small>{point.line}</small></span></li>)}</ul>}
       {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}>
         <button className="profile-choice-open" onClick={() => onSelect(profile)}>
-          <Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" />
+          <LockedProfileAvatar profile={profile} className="profile-preview-avatar" />
           <span>
-            <strong>{profile.name}</strong>
+            <strong>{label(profile)}</strong>
             <small className="profile-choice-meta">
               {profile.requiresMigration
                 ? <><span className="profile-upgrade-badge"><ShieldAlert size={12} aria-hidden="true" /> Upgrade needed</span> · {profile.networkLabel}</>
@@ -230,8 +257,8 @@ export function ProfileChooser({
           <ArrowRight size={17} />
         </button>
         <div className="profile-choice-actions">
-          {!profile.requiresMigration && <button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button>}
-          <button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button>
+          {!profile.requiresMigration && <button className="icon-button" aria-label={`Rename ${label(profile)}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button>}
+          <button className="icon-button" aria-label={`Remove ${label(profile)}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button>
         </div>
       </div>)}</div>}
       <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>
@@ -255,7 +282,7 @@ export function Onboarding({
   const [step, setStep] = useState(0);
   const [profileName, setProfileName] = useState("");
   const [avatarId, setAvatarId] = useState("avatar-01");
-  const [backgroundId, setBackgroundId] = useState("roots");
+  const [backgroundId, setBackgroundId] = useState("alpine");
   const [backgroundMotion, setBackgroundMotion] = useState(false);
   const [network, setNetwork] = useState<NetworkSetting | null>(null);
   // Whether the network was kept without reading its node: the profile then has no pin yet.

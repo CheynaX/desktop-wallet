@@ -50,6 +50,7 @@ function storeEveryPreference() {
   window.localStorage.setItem(DEVICE_SETTINGS.devMode, "1");
   window.localStorage.setItem(DEVICE_SETTINGS.lockMinutes, "1");
   window.localStorage.setItem(DEVICE_SETTINGS.calendar, "ifc");
+  window.localStorage.setItem(DEVICE_SETTINGS.contactLayout, "list");
 }
 
 /**
@@ -82,7 +83,7 @@ test("Clear settings names each device preference and the value it returns to, a
   fireEvent.click(localData().getByRole("button", { name: "Clear settings" }));
   expect(await screen.findByRole("heading", { name: "Reset settings on this device?" })).toBeTruthy();
   expect(screen.getByText("Each setting below goes back to its default for every profile on this device.")).toBeTruthy();
-  expect(facts()).toEqual([["Show labels", "Off"], ["Dev mode", "Off"], ["Lock profile after", "5 minutes"], ["Calendar", "ISO"]]);
+  expect(facts()).toEqual([["Show labels", "Off"], ["Dev mode", "Off"], ["Lock profile after", "5 minutes"], ["Calendar", "ISO"], ["Contacts layout", "Grid"]]);
   expect(screen.getByText("Profiles, wallets, contacts, keystores and each profile's network and preferences stay as they are. Permissions you gave in your system settings, such as notifications, do not change.")).toBeTruthy();
 
   fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);
@@ -212,12 +213,12 @@ test("Delete this wallet deletes nothing before its extra confirmation, and Canc
   fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
   expect(await screen.findByText(REVIEW_TRACKED)).toBeTruthy();
   fireEvent.click(flowCancel());
-  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  expect(await screen.findByRole("heading", { name: "Watched" })).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
   fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
   expect(await screen.findByText("Delete Watched now? This cannot be undone.")).toBeTruthy();
   fireEvent.click(flowCancel());
-  expect(await screen.findByText("Watched", { selector: ".wallet-card strong" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Watched" })).toBeTruthy();
   expect(stores.remove).not.toHaveBeenCalled();
   expect(testVault.mocks.save.mock.calls.slice(saves).filter(([profile]) => profile.wallets.length !== 1)).toEqual([]);
 });
@@ -270,7 +271,7 @@ function loadMainAndTracked() {
   loadWallets([{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt }]);
 }
 
-test("while a keystore removal waits the deletion cannot be left: the sidebar and top bar are inert, and navigation, Add wallet and Switch profile do nothing", async () => {
+test("while a keystore removal waits the deletion cannot be left: the sidebar and top bar are inert, and navigation, View profile and Switch profile do nothing", async () => {
   loadMainAndTracked();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const finish = holdKeystoreRemovals();
@@ -281,9 +282,9 @@ test("while a keystore removal waits the deletion cannot be left: the sidebar an
   expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(true);
   // jsdom does not enforce inert: each control is pressed, and each leaves the deletion on screen.
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /Add wallet/ }));
-  if (!document.querySelector(".wallet-popover")) fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+  fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /View profile/ }));
+  if (!document.querySelector(".wallet-popover")) fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /Switch profile/ }));
   expect(screen.getByRole("heading", { name: "Delete this wallet", level: 1 })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Deleting…" })).toBeTruthy();
@@ -409,6 +410,7 @@ test("the confirmation of a phrase wallet whose words this device can show offer
   await vi.waitFor(() => expect(stores.load).toHaveBeenCalledWith("profile", "spare"));
   expect(screen.queryByRole("button", { name: "Show recovery phrase" })).toBeNull();
   fireEvent.click(flowCancel());
+  fireEvent.click(await screen.findByRole("button", { name: "My wallets" }));
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
   fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
   fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));

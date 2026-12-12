@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { nextPhrase } from "./test/phrases";
-import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
+import { loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type AppState, type WalletReference } from "./storage";
+import { walletIconIds } from "./walletIcons";
 import { defaultNetwork } from "./network";
 import { lockAll } from "./keys";
+import indexFixture from "./test/fixtures/upgrade-0.1.10/app-state.json";
+import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 
 // Storage writes through Tauri's `invoke` in the native app and to localStorage in the browser
 // preview; both are replaced here so the test can read exactly what would be written.
@@ -19,6 +22,98 @@ afterEach(() => { lockAll(); vi.unstubAllGlobals(); });
 function profileWith(wallets: WalletReference[]): AppState {
   return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Profile", network: { ...defaultNetwork, nethash: "ab".repeat(32) }, createdAt: "2026-01-01", currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, contacts: [], wallets }] };
 }
+
+test("contact portraits, presets and labels round-trip alongside contacts with automatic initials", async () => {
+  const state = profileWith([]);
+  const profile = state.userProfiles[0];
+  const legacy = { id: "old", name: "Anna Lee", address: "dAnna", note: "No customization" };
+  const portraits = Array.from({ length: 24 }, (_, i) => `avatar-${String(i + 1).padStart(2, "0")}`);
+  const custom = [...portraits, ...walletIconIds, "AM", "A1", "2B", "09"].map((icon, i) => ({
+    id: `c${i}`, name: `Contact ${i}`, address: `dAddress${i}`, note: "", icon,
+  }));
+  profile.contacts = [legacy, ...custom];
+  await saveAppState(state);
+  const [loaded] = (await loadAppState()).userProfiles;
+  expect(loaded.contacts).toStrictEqual(profile.contacts);
+  expect(loaded.contacts[0]).not.toHaveProperty("icon");
+});
+
+test("contacts reject malformed icons and extra fields before writing metadata", async () => {
+  const state = profileWith([]);
+  const profile = state.userProfiles[0];
+  const contact = { id: "c", name: "Anna Lee", address: "dAnna", note: "" };
+  for (const icon of [null, undefined, 1, {}, [], "", "A", "abc", "aa", "Ａ1", "01\n", "avatar-00", "avatar-1", "avatar-25", "../gem", "gem.svg", "unknown"]) {
+    expect(() => parseUserProfile({ ...profile, contacts: [{ ...contact, icon }] })).toThrow("Invalid contact");
+  }
+  expect(() => parseUserProfile({ ...profile, contacts: [{ ...contact, icon: "gem", avatarId: "avatar-01" }] })).toThrow("Invalid contact");
+  expect(() => parseUserProfile({ ...profile, contacts: [contact, { ...contact, icon: "gem" }] })).toThrow("Invalid contact");
+  profile.contacts = [{ ...contact, icon: "avatar-25" }];
+  await expect(saveAppState(state)).rejects.toThrow("Invalid contact");
+  expect(saved).toBeNull();
+  bridge.native = true;
+  await expect(saveAppState(state)).rejects.toThrow("Invalid contact");
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
+
+test("wallet icons and the legacy greeting badge round-trip independently of the profile avatar and balance privacy", async () => {
+  expect(new Set(walletIconIds).size).toBe(24);
+  const wallets = [...walletIconIds, "AM", "A1", "2B", "09"].map((icon, i): WalletReference => ({
+    id: `w${i}`, name: `Wallet ${i}`, kind: i % 2 ? "watch" : "phrase", address: `dAddress${i}`, createdAt: "2026-01-01", icon,
+  }));
+  const state = profileWith(wallets);
+  const profile = state.userProfiles[0];
+  profile.avatarId = "avatar-04";
+  profile.badge = "AM";
+  profile.hideName = true;
+  await saveAppState(state);
+  const [loaded] = (await loadAppState()).userProfiles;
+  expect(loaded.wallets).toStrictEqual(wallets);
+  expect(loaded).toMatchObject({ badge: "AM", avatarId: "avatar-04", hideName: true, hideBalances: false });
+  profile.badge = "piggy-bank";
+  profile.hideName = false;
+  profile.hideBalances = true;
+  await saveAppState(state);
+  expect((await loadAppState()).userProfiles[0]).toMatchObject({ badge: "piggy-bank", avatarId: "avatar-04", hideName: false, hideBalances: true });
+});
+
+test("legacy metadata keeps its missing fields and public summaries refuse wallet-only preferences", () => {
+  const wallet: WalletReference = { id: "w", name: "Watch", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  const legacy = parseUserProfile(profileWith([wallet]).userProfiles[0]);
+  expect(legacy).not.toHaveProperty("badge");
+  expect(legacy).not.toHaveProperty("hideName");
+  expect(legacy.wallets[0]).not.toHaveProperty("icon");
+  const summary = { id: legacy.id, name: legacy.name, createdAt: legacy.createdAt, networkLabel: "Testnet", requiresMigration: false };
+  const readSummary = (extra: Record<string, unknown>) =>
+    parseProfileIndex({ version: 3, theme: "dark", profiles: [{ ...summary, ...extra }] }).profiles[0];
+  expect(readSummary({})).not.toHaveProperty("hideName");
+  for (const hideName of [false, true]) expect(readSummary({ hideName })).toMatchObject({ name: legacy.name, hideName });
+  for (const extra of [{ badge: "AM" }, { icon: "gem" }, { hideName: null }, { hideName: undefined }, { hideName: "true" }, { hideName: 1 }]) {
+    expect(() => readSummary(extra)).toThrow("Invalid profile summary");
+  }
+});
+
+test("rejects malformed wallet icons, greeting badges and name privacy before any write", async () => {
+  const wallet: WalletReference = { id: "w", name: "Watch", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  const state = profileWith([wallet]);
+  const profile = state.userProfiles[0];
+  for (const bad of [null, undefined, 12, [], {}, "", "A", "ABC", "aM", "Ab", "Ａ1", "X ", "AM\n", "🚀", "avatar-02", "rocket.svg", "../vault"]) {
+    expect(() => parseUserProfile({ ...profile, badge: bad })).toThrow("Invalid user profile");
+    for (const kind of ["watch", "phrase"]) {
+      expect(() => parseUserProfile({ ...profile, wallets: [{ ...wallet, kind, icon: bad }] })).toThrow("Invalid wallet reference");
+    }
+  }
+  for (const hideName of [null, undefined, "true", 1, []]) {
+    expect(() => parseUserProfile({ ...profile, hideName })).toThrow("Invalid user profile");
+  }
+  wallet.icon = "rocket";
+  wallet.index = 0;
+  await expect(saveAppState(state)).rejects.toThrow("Invalid wallet reference");
+  expect(saved).toBeNull();
+  bridge.native = true;
+  profile.badge = "invalid";
+  await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
 
 test("writes addresses and indices while keys are open, never the phrase", async () => {
   const phrase = nextPhrase();
@@ -194,4 +289,37 @@ test("refuses a network of the picker that is not exactly in the form the picker
     await expect(saveAppState(state), JSON.stringify(network)).rejects.toThrow("Invalid user profile");
   }
   expect(saved).toBeNull();
+});
+
+const oldIndex = {
+  ...indexFixture,
+  profiles: indexFixture.profiles.map(({ vaultVersion: _version, ...profile }) => ({ ...profile, requiresMigration: false })),
+};
+
+test("0.1.10 profile and chooser metadata keep their exact values and fields", async () => {
+  const profile = parseUserProfile(vaultFixture.profile);
+  expect(profile).toStrictEqual(vaultFixture.profile);
+  expect(parseProfileIndex(oldIndex)).toStrictEqual(oldIndex);
+  const state: AppState = { version: 2, theme: "light", userProfiles: [profile] };
+  saved = JSON.stringify(state);
+  expect(await loadAppState()).toStrictEqual(state);
+  await saveAppState(state);
+  expect(JSON.parse(saved)).toStrictEqual(state);
+  expect(await loadAppState()).toStrictEqual(state);
+
+  const changed = { ...profile, name: "Rainy Day Savings" };
+  await saveAppState({ ...state, userProfiles: [changed] });
+  expect((await loadAppState()).userProfiles[0]).toStrictEqual({ ...profile, name: changed.name, backgroundId: "glacier" });
+});
+
+test.each([
+  { hideName: null }, { hideName: "true" }, { backgroundId: "invalid" },
+])("the index parser refuses corrupt fields %o", bad => {
+  expect(() => parseProfileIndex({ ...oldIndex, profiles: [{ ...oldIndex.profiles[0], ...bad }] })).toThrow(/Existing data was not changed/);
+});
+
+test("browser metadata with malformed JSON is refused and left untouched", async () => {
+  saved = '{"version":2,';
+  await expect(loadAppState()).rejects.toThrow(/Existing data was not changed/);
+  expect(saved).toBe('{"version":2,');
 });

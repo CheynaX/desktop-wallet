@@ -14,6 +14,9 @@
 // Each keeps the same kind of references and the pinned identity, and a key only in the SDK's
 // keystore format once it adopts it (keystore.md).
 
+import { validBackgroundId } from "./scenery";
+import { validWalletIcon } from "./walletIcons";
+export { validBackgroundId };
 import type { NetworkSetting } from "./network";
 import { validNodeBase } from "./networks";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -33,6 +36,8 @@ export type AlertRule = {
 export type WalletReference = {
   id: string;
   name: string;
+  /** Optional two-character label or local preset, available to both wallet kinds. */
+  icon?: string;
   /**
    * `phrase`: a wallet whose key comes from its recovery phrase, opened from its keystore with its
    * password when it has one (keystores.ts), otherwise from the phrase entered each session; it
@@ -68,11 +73,15 @@ export type Contact = {
   name: string;
   address: string;
   note: string;
+  /** A bundled portrait, icon preset or two-character label. Omit to show initials. */
+  icon?: string;
 };
 
 export type UserProfile = {
   id: string;
   name: string;
+  /** Preserve the previous greeting badge on save. The greeting now uses avatarId. */
+  badge?: string;
   avatarId?: string | null;
   backgroundId?: string | null;
   backgroundMotion?: boolean;
@@ -80,6 +89,7 @@ export type UserProfile = {
   network: NetworkSetting;
   currency: "USD" | "EUR";
   hideBalances: boolean;
+  hideName?: boolean;
   selectedWalletId: string | null;
   wallets: WalletReference[];
   contacts: Contact[];
@@ -95,6 +105,8 @@ export type AppState = {
 export type ProfileSummary = {
   id: string;
   name: string;
+  /** Display preference only. Rename and removal still use the original name. */
+  hideName?: boolean;
   avatarId?: string | null;
   backgroundId?: string | null;
   backgroundMotion?: boolean;
@@ -157,8 +169,8 @@ export function validAvatarId(value: unknown): value is string {
   return typeof value === "string" && /^avatar-(0[1-9]|1[0-9]|2[0-4])$/.test(value);
 }
 
-export function validBackgroundId(value: unknown): value is string {
-  return typeof value === "string" && ["roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall", "frost", "tides", "orbit", "halo"].includes(value);
+export function validContactIcon(value: unknown): value is string {
+  return validAvatarId(value) || validWalletIcon(value);
 }
 
 function validText(value: unknown, maxChars: number, allowEmpty = false, multiline = false): value is string {
@@ -201,9 +213,9 @@ function parseWallets(raw: unknown): WalletReference[] {
   if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    const optional = ["index", "publicKey", "firstAddress", "selection", "alerts"].filter(key => isRecord(value) && Object.hasOwn(value, key));
-    // A tracked address may hold an alert rule, never a signing field.
-    const signing = optional.filter(key => key !== "alerts");
+    const optional = ["index", "publicKey", "firstAddress", "selection", "alerts", "icon"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    // A tracked address may hold an alert rule and icon, never a signing field.
+    const signing = optional.filter(key => key !== "alerts" && key !== "icon");
     if (!isRecord(value) || !exactKeys(value, ["id", "name", "kind", "address", "createdAt", ...optional]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || !validText(value.createdAt, 64) || typeof value.address !== "string") {
       invalid("Invalid wallet reference. Existing data was not changed.");
     }
@@ -217,10 +229,11 @@ function parseWallets(raw: unknown): WalletReference[] {
     const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept && validAlerts
       : value.kind === "watch" ? validAddressReference(value.address) && signing.length === 0 && validAlerts
       : false;
-    if (!valid) invalid("Invalid wallet reference. Existing data was not changed.");
+    if (!valid || (Object.hasOwn(value, "icon") && !validWalletIcon(value.icon))) invalid("Invalid wallet reference. Existing data was not changed.");
     ids.add(value.id);
     return {
       id: value.id, name: value.name, kind: value.kind as WalletReference["kind"], address: value.address, createdAt: value.createdAt,
+      ...(Object.hasOwn(value, "icon") && typeof value.icon === "string" ? { icon: value.icon } : {}),
       ...(typeof value.index === "number" ? { index: value.index } : {}),
       ...(typeof value.publicKey === "string" ? { publicKey: value.publicKey } : {}),
       ...(typeof value.firstAddress === "string" ? { firstAddress: value.firstAddress } : {}),
@@ -235,11 +248,18 @@ function parseContacts(raw: unknown): Contact[] {
   if (!Array.isArray(raw) || raw.length > 1000) invalid("Invalid contacts. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    if (!isRecord(value) || !exactKeys(value, ["id", "name", "address", "note"]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || typeof value.address !== "string" || !validAddressReference(value.address) || !validText(value.note, 1000, true, true)) {
+    const hasIcon = isRecord(value) && Object.hasOwn(value, "icon");
+    if (!isRecord(value) || !exactKeys(value, ["id", "name", "address", "note", ...(hasIcon ? ["icon"] : [])])
+      || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80)
+      || typeof value.address !== "string" || !validAddressReference(value.address)
+      || !validText(value.note, 1000, true, true) || (hasIcon && !validContactIcon(value.icon))) {
       invalid("Invalid contact. Existing data was not changed.");
     }
     ids.add(value.id);
-    return { id: value.id, name: value.name, address: value.address, note: value.note };
+    return {
+      id: value.id, name: value.name, address: value.address, note: value.note,
+      ...(hasIcon && typeof value.icon === "string" ? { icon: value.icon } : {}),
+    };
   });
 }
 
@@ -269,8 +289,15 @@ function validNetwork(value: unknown): boolean {
 
 export function parseUserProfile(raw: unknown): UserProfile {
   const keys = ["id", "name", "createdAt", "network", "currency", "hideBalances", "selectedWalletId", "wallets", "contacts"];
-  const optionalKeys = ["avatarId", "backgroundId", "backgroundMotion"];
-  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))]) || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || !validNetwork(raw.network) || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean" || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId)) || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId)) || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
+  const optionalKeys = ["avatarId", "badge", "backgroundId", "backgroundMotion", "hideName"];
+  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))])
+    || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || !validNetwork(raw.network)
+    || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean"
+    || (Object.hasOwn(raw, "hideName") && typeof raw.hideName !== "boolean")
+    || (Object.hasOwn(raw, "badge") && !validWalletIcon(raw.badge))
+    || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId))
+    || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId))
+    || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
     invalid("Invalid user profile. Existing data was not changed.");
   }
   const wallets = parseWallets(raw.wallets);
@@ -279,6 +306,7 @@ export function parseUserProfile(raw: unknown): UserProfile {
   return {
     id: raw.id,
     name: raw.name,
+    ...(Object.hasOwn(raw, "badge") && typeof raw.badge === "string" ? { badge: raw.badge } : {}),
     avatarId: typeof raw.avatarId === "string" ? raw.avatarId : null,
     backgroundId: Object.hasOwn(raw, "backgroundId") ? (typeof raw.backgroundId === "string" ? raw.backgroundId : null) : "roots",
     backgroundMotion: raw.backgroundMotion === true,
@@ -286,6 +314,7 @@ export function parseUserProfile(raw: unknown): UserProfile {
     network: raw.network as NetworkSetting,
     currency: raw.currency,
     hideBalances: raw.hideBalances,
+    ...(Object.hasOwn(raw, "hideName") && typeof raw.hideName === "boolean" ? { hideName: raw.hideName } : {}),
     selectedWalletId: raw.selectedWalletId,
     wallets,
     contacts
@@ -294,13 +323,20 @@ export function parseUserProfile(raw: unknown): UserProfile {
 
 function parseProfileSummary(raw: unknown): ProfileSummary {
   const keys = ["id", "name", "createdAt", "networkLabel", "requiresMigration"];
-  const optionalKeys = ["avatarId", "backgroundId", "backgroundMotion"];
-  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))]) || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || !validText(raw.networkLabel, 40) || typeof raw.requiresMigration !== "boolean" || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId)) || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId)) || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
+  const optionalKeys = ["avatarId", "backgroundId", "backgroundMotion", "hideName"];
+  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))])
+    || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64)
+    || !validText(raw.networkLabel, 40) || typeof raw.requiresMigration !== "boolean"
+    || (Object.hasOwn(raw, "hideName") && typeof raw.hideName !== "boolean")
+    || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId))
+    || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId))
+    || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
     invalid("Invalid profile summary. Existing data was not changed.");
   }
   return {
     id: raw.id,
     name: raw.name,
+    ...(Object.hasOwn(raw, "hideName") && typeof raw.hideName === "boolean" ? { hideName: raw.hideName } : {}),
     avatarId: typeof raw.avatarId === "string" ? raw.avatarId : null,
     backgroundId: Object.hasOwn(raw, "backgroundId") ? (typeof raw.backgroundId === "string" ? raw.backgroundId : null) : "roots",
     backgroundMotion: raw.backgroundMotion === true,
@@ -355,7 +391,11 @@ function parseState(raw: unknown): AppState {
 export async function loadAppState(): Promise<AppState> {
   if (isTauri()) return parseState(await invoke("load_app_state"));
   const saved = window.localStorage.getItem(storageKey);
-  return saved ? parseState(JSON.parse(saved)) : emptyState;
+  if (!saved) return emptyState;
+  let parsed: unknown;
+  try { parsed = JSON.parse(saved); }
+  catch { invalid(); }
+  return parseState(parsed);
 }
 
 /**

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WalletActionFlow, type WalletAction, type WalletChange } from "./WalletFlows";
 import { lockAll } from "./keys";
 import { askedOnLock } from "./onLock";
@@ -10,6 +10,46 @@ afterEach(() => { cleanup(); lockAll(); });
 
 /** The wallet-opening props every render needs: a wallet with a key is made by CreateWallet.tsx, not here. */
 const noWallet = () => {};
+
+test("choosing an avatar on a new contact updates only the draft until Save contact", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedAddresses();
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "contact" }} net={net} onSave={onSave} onExit={() => {}} onWallet={noWallet} />);
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Aria" } });
+  fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
+  const edit = screen.getByRole("button", { name: "Edit contact icon, Aria" });
+  fireEvent.click(edit);
+  const picker = within(screen.getByRole("dialog", { name: "Contact icon" }));
+  expect(picker.getByRole("group", { name: "Choose an avatar" }).querySelectorAll("button")).toHaveLength(24);
+  fireEvent.click(picker.getByRole("button", { name: "Kira" }));
+  fireEvent.click(picker.getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(edit.querySelector("img")?.getAttribute("src")).toContain("avatar-04.png");
+  expect(onSave).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith({
+    kind: "saveContact", contact: { id: expect.any(String), name: "Aria", address, note: "", icon: "avatar-04" },
+  }));
+});
+
+test("renaming a contact preserves its icon and cancelling a different choice leaves it untouched", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedAddresses();
+  const contact = { id: "friend", name: "Oliver", address, note: "Team", icon: "orbit" };
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "contact", contact }} net={net} onSave={onSave} onExit={() => {}} onWallet={noWallet} />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit contact icon, Oliver" }));
+  const picker = within(screen.getByRole("dialog"));
+  expect(picker.getByRole("button", { name: "Orbit" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(picker.getByRole("button", { name: "Use initials" }));
+  fireEvent.click(picker.getByRole("button", { name: "Cancel" }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Oli" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith({
+    kind: "saveContact", contact: { ...contact, name: "Oli" },
+  }));
+});
 
 test("tracks only an address of the connected network", async () => {
   const { net } = await recordedNetwork();
@@ -69,7 +109,12 @@ test("Clear all data asks once, names what it removes, and saves exactly the res
   render(<WalletActionFlow action={{ kind: "reset" }} net={null} onSave={onSave} onExit={() => {}} onWallet={noWallet} />);
   expect(screen.getByRole("heading", { name: "Clear local data", level: 1 })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Clear every profile on this device?" })).toBeTruthy();
-  expect(screen.getByText("This removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores, and locks every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one.")).toBeTruthy();
+  const guidance = screen.getByRole("list", { name: "Before clearing local data" });
+  expect(within(guidance).getAllByRole("listitem").map(item => item.textContent)).toEqual([
+    "Save your recovery phrases. They’re the only way to open these wallets again.",
+    "Export metadata in Settings if you need a copy of your wallet references and contacts. The export leaves out recovery phrases.",
+    "Clearing data locks every open key and removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores from this device.",
+  ]);
   const danger = screen.getByRole("button", { name: "Clear local data" });
   expect(danger.classList.contains("button-danger")).toBe(true);
   fireEvent.click(danger);
