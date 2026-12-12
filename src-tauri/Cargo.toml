@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-wallet"
-version = "0.2.2"
+version = "0.2.3"
 description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
@@ -52,6 +52,10 @@ system-configuration = "=0.8.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectivity"] }
+
+# Native sleep and session notifications. Linux uses the existing GIO connection.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+rightkit-power = "=0.1.0"
 
 [dev-dependencies]
 # The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real

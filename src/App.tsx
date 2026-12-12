@@ -38,7 +38,9 @@ import type { Network } from "./chainTypes";
 import { formatAmount, historyOf, type WalletData } from "./walletData";
 import { followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
 import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, ruleReports, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
-import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
+import { DEFAULT_LOCK_MINUTES, LOCK_CHOICES, LOCK_PERIOD_WORDS, lockMs, readLockMinutes, readSystemLock, writeLockMinutes, writeSystemLock, type LockMinutes, type LockPeriod } from "./autoLock";
+import { LockSettings } from "./LockSettings";
+import { configureSystemLock } from "./systemLock";
 import { clearDeviceSettings, readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
 import { calendarTooltip, formatCalendarDate, readCalendarMode, writeCalendarMode, type CalendarMode } from "./calendar";
 import { WalletVoteSplit } from "./WalletVoteSplit";
@@ -94,6 +96,7 @@ import { DeleteAllWalletsFlow, DeleteWalletFlow } from "./DeleteWalletFlows";
 import { DESCRIPTION_DELAY_MS, keyboardFocused } from "./DescribedButton";
 import { useDismiss } from "./useDismiss";
 import { Flow } from "./Flow";
+import { BackButton, LockNowButton, ReportFlowReturn, type FlowReturn } from "./HeaderNavigation";
 import { afterPaint } from "./afterPaint";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -129,6 +132,11 @@ function summaryFromProfile(profile: UserProfile): ProfileSummary {
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
 type Page = "profile" | "walletDetail" | "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "locks" | "swap" | "keys" | "names" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile" | "validatorDashboard";
+
+// History holds only destinations in this unlocked profile. Returning to a
+// wallet page requires the exact wallet that was open when the user left it.
+type Visit = { page: Page; walletId: string | null; tab: WalletTab };
+const HISTORY_LIMIT = 100;
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -219,6 +227,9 @@ export default function App() {
   const [persisting, setPersisting] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [requestedPage, setPage] = useState<Page>("overview");
+  const [backStack, setBackStack] = useState<Visit[]>([]);
+  const [walletTab, setWalletTab] = useState<WalletTab>("activity");
+  const [flowReturn, setFlowReturn] = useState<FlowReturn | null>(null);
   const [openedWallet, setOpenedWallet] = useState<{ profileId: string; walletId: string } | null>(null);
   const [data, setData] = useState<WalletData | null>(null);
   const [net, setNet] = useState<Network | null>(null);
@@ -258,6 +269,13 @@ export default function App() {
   const [sidebarLabels, setSidebarLabels] = useState(() => readPreference("sidebarLabels"));
   const [devMode, setDevMode] = useState(() => readPreference("devMode"));
   const [lockMinutes, setLockMinutes] = useState(readLockMinutes);
+  const [systemLock, setSystemLock] = useState(readSystemLock);
+  const [systemLockError, setSystemLockError] = useState(false);
+  const systemChange = useRef(0);
+  const openingProfile = useRef(false);
+  openingProfile.current = !!migratingProfileId || creatingProfile;
+  const [promptEpoch, setPromptEpoch] = useState(0);
+  const lockAfterDeletion = useRef(false);
   const [calendar, setCalendar] = useState<CalendarMode>(readCalendarMode);
   const lockMinutesNow = useRef(lockMinutes);
   lockMinutesNow.current = lockMinutes;
@@ -277,6 +295,8 @@ export default function App() {
     && activeProfile.wallets.some(wallet => wallet.id === openedWallet.walletId);
   const page = walletPages.has(requestedPage) && !hasOpenWallet ? "wallets" : requestedPage;
   const inWallet = walletPages.has(page);
+  const currentWalletId = inWallet && openedWallet ? openedWallet.walletId : null;
+  useEffect(() => { setBackStack([]); setWalletTab("activity"); }, [activeProfileId, networkKey]);
   const pageNow = useRef<Page>(page);
   pageNow.current = page;
   // Counts the times the open profile session ended or began (lock, switch, reset, unlock, create): a save that
@@ -575,16 +595,30 @@ export default function App() {
   const confirmLockNow = useRef(confirmLock);
   confirmLockNow.current = confirmLock;
   useEffect(() => {
-    const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), () => {
+    const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), (_, reason) => {
+      // A keystore deletion needs its matching metadata write. The UI is inert
+      // until it finishes. Native system locks and session exit always win.
+      if (reason === "idle" && deletingNow.current) {
+        lockAfterDeletion.current = true;
+        return;
+      }
       const current = latestUnlocked.current;
-      if (!current || deletingNow.current || askedOnLock("keep")) {
-        confirmLockNow.current();
+      void lockProfileVault().finally(() => confirmLockNow.current());
+      if (!current) {
+        sessionEpoch.current += 1;
+        setPromptEpoch(epoch => epoch + 1);
+        setCreatingProfile(false);
+        setMigratingProfileId(null);
+        // Migration can have saved an encrypted vault before the last
+        // wallet is updated. Re-read the chooser without opening that vault.
+        if (openingProfile.current) {
+          void loadProfileIndex().then(setProfileIndex, () => setStorageError("Reopen the app to reload your profiles."));
+        }
         return;
       }
       const wasCreating = walletSetupNow.current !== null;
       const stoppedProfileId = current.profile.id;
       const stoppedPage = pageNow.current;
-      void lockProfileVault().finally(() => confirmLockNow.current());
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
       sessionEpoch.current += 1;
@@ -597,12 +631,32 @@ export default function App() {
       setNetworkMenu(false);
       setResumePage(stoppedPage);
       setLockedProfileId(stoppedProfileId);
-      setLockNotice(wasCreating ? creationStopped(lockMinutesNow.current) : "Profile locked after inactivity.");
-      setToast(LOCK_NOTICE);
+      const minutes = lockMinutesNow.current;
+      const notice = reason === "system" ? "Profile locked because the device went to sleep or the screen locked."
+        : reason === "pagehide" ? "Profile locked."
+        : wasCreating && minutes !== "session" ? creationStopped(minutes) : "Profile locked after inactivity.";
+      setLockNotice(askedOnLock("keep") ? notice + " Check Activity before repeating a transaction." : notice);
+      setToast(reason === "idle" ? LOCK_NOTICE : "");
     });
     inactivityLock.current = lock;
     return () => { inactivityLock.current = null; lock.stop(); };
   }, []);
+
+  async function applySystemLock(enabled: boolean, save: boolean) {
+    const change = ++systemChange.current;
+    try {
+      await configureSystemLock(enabled, () => inactivityLock.current?.systemLock());
+      if (change !== systemChange.current) return;
+      setSystemLockError(false);
+      setSystemLock(enabled);
+      if (save && !writeSystemLock(enabled)) setToast("Sleep and screen lock changed for this session only. This device could not save the setting.");
+    } catch {
+      if (change !== systemChange.current) return;
+      setSystemLockError(true);
+      setToast("Could not apply the sleep and screen lock setting. Use Lock now before leaving this device.");
+    }
+  }
+  useEffect(() => { void applySystemLock(systemLock, false); }, []);
 
   // Step 5: alerts (alerts.ts).
   const [shownAlerts, setShownAlerts] = useState<readonly ShownAlert[]>([]);
@@ -642,7 +696,7 @@ export default function App() {
   }
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference("sidebarLabels", !sidebarLabels); }
   function toggleDevMode() { setDevMode(!devMode); writePreference("devMode", !devMode); }
-  function chooseLockMinutes(minutes: LockMinutes) {
+  function chooseLockMinutes(minutes: LockPeriod) {
     lockMinutesNow.current = minutes;
     setLockMinutes(minutes);
     inactivityLock.current?.restart(lockMs(minutes));
@@ -658,6 +712,7 @@ export default function App() {
     setSidebarLabels(readPreference("sidebarLabels"));
     setDevMode(readPreference("devMode"));
     setCalendar(readCalendarMode());
+    void applySystemLock(readSystemLock(), false);
     const minutes = readLockMinutes();
     lockMinutesNow.current = minutes;
     setLockMinutes(minutes);
@@ -665,8 +720,18 @@ export default function App() {
     return kept.map(setting => DEVICE_RESETS[setting].label);
   }
   function closeLocalData() { setAction(null); setLocalDataFocus(true); }
-  function navigate(next: Page) {
+  function navigate(next: Page, walletId = currentWalletId) {
     if (deletingNow.current) return;
+    // A sender change edits the same Send form. Selecting another wallet's
+    // detail page, on the other hand, is a separate destination.
+    if (next !== page || (next === "walletDetail" && walletId !== currentWalletId)) {
+      const here = { page, walletId: currentWalletId, tab: walletTab };
+      setBackStack(stack => [...stack, here].slice(-HISTORY_LIMIT));
+      setWalletTab("activity");
+    }
+    showPage(next);
+  }
+  function showPage(next: Page) {
     if (!walletPages.has(next)) setOpenedWallet(null);
     rowFlow.current = null;
     setRowFocus(null);
@@ -687,7 +752,7 @@ export default function App() {
     if (!wallet || (destination === "send" && wallet.kind !== "phrase")) return;
     chooseWallet(id);
     setOpenedWallet({ profileId: activeProfile.id, walletId: id });
-    navigate(destination);
+    navigate(destination, id);
   }
   function openRowFlow(next: RowFlow) {
     rowFlow.current = { action: next, walletId: next.wallet.id };
@@ -800,7 +865,14 @@ export default function App() {
         setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
       }
       return outcome;
-    } finally { deletingNow.current = false; setDeleting(false); }
+    } finally {
+      deletingNow.current = false;
+      setDeleting(false);
+      if (lockAfterDeletion.current) {
+        lockAfterDeletion.current = false;
+        if (latestUnlocked.current) await lockActiveProfile("Profile locked after inactivity.");
+      }
+    }
   }
 
   // An icon edit applies only to the latest saved entry, never to a stale copy of its address or name.
@@ -855,7 +927,13 @@ export default function App() {
       id: uid(), name: profileName.trim(), avatarId, backgroundId, backgroundMotion, createdAt: new Date().toISOString(),
       network, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: []
     };
+    const epoch = sessionEpoch.current;
     const created = await createProfileVault(profile, password);
+    if (sessionEpoch.current !== epoch) {
+      await lockProfileVault();
+      setProfileIndex(await loadProfileIndex());
+      return;
+    }
     lastPersistedProfile.current = created.profile;
     latestUnlocked.current = created;
     sessionEpoch.current += 1;
@@ -951,7 +1029,12 @@ export default function App() {
   }
 
   async function handleUnlockProfile(profileId: string, password: string) {
+    const epoch = sessionEpoch.current;
     const opened = await unlockProfileVault(profileId, password);
+    if (sessionEpoch.current !== epoch) {
+      await lockProfileVault();
+      return;
+    }
     lastPersistedProfile.current = opened.profile;
     latestUnlocked.current = opened;
     sessionEpoch.current += 1;
@@ -1003,6 +1086,7 @@ export default function App() {
       mode={walletSetup.mode}
       onFinish={finishWalletSetup}
       onExit={() => setWalletSetup(null)}
+      onLock={() => { void lockActiveProfile(); }}
     />;
   }
 
@@ -1021,6 +1105,7 @@ export default function App() {
   const lockedSummary = lockedProfileId ? profileIndex.profiles.find(p => p.id === lockedProfileId) ?? null : null;
   if (!activeProfile && lockedSummary) {
     return <ProfileUnlockScreen
+      key={promptEpoch}
       theme={profileIndex.theme}
       profile={lockedSummary}
       notice={lockNotice || undefined}
@@ -1033,6 +1118,7 @@ export default function App() {
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={profileIndex.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser
+      key={promptEpoch}
       theme={profileIndex.theme}
       profiles={profileIndex.profiles}
       error={storageError}
@@ -1142,6 +1228,29 @@ export default function App() {
     </div>
   </aside>;
 
+  // Skip deleted wallets and a page already shown by a fallback (for
+  // example when its validator dashboard is no longer available).
+  let previous = backStack.length - 1;
+  while (previous >= 0) {
+    const visit = backStack[previous];
+    if ((visit.page !== page || visit.walletId !== currentWalletId) &&
+        (visit.walletId === null || activeProfile.wallets.some(wallet => wallet.id === visit.walletId))) break;
+    previous--;
+  }
+  function goBack() {
+    if (previous < 0 || !activeProfile || persisting || deletingNow.current) return;
+    const visit = backStack[previous];
+    setBackStack(backStack.slice(0, previous));
+    setWalletTab(visit.tab);
+    if (visit.walletId !== null) {
+      chooseWallet(visit.walletId);
+      setOpenedWallet({ profileId: activeProfile.id, walletId: visit.walletId });
+    }
+    showPage(visit.page);
+  }
+  // Send and Burn are full pages. Other flows close onto their own page.
+  const nested = action !== null || (page !== "send" && page !== "burn");
+  const back = flowReturn && nested ? flowReturn.exit : previous >= 0 ? goBack : undefined;
   const subpage = inWallet && page !== "walletDetail" && !action && selected;
   const hidePageHeading = action !== null || page === "walletDetail"
     || (page === "send" && flowNet !== null && selected?.kind === "phrase")
@@ -1159,6 +1268,7 @@ export default function App() {
         <div className="topbar-left">
           {compactWindow && <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"
             aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button>}
+          <BackButton onBack={persisting || deleting || (flowReturn && !flowReturn.exit) ? undefined : back} />
           <ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />
           <div className="breadcrumb">
             <span>{inWallet && !action ? "Wallets" : state.profileName}</span><ChevronRight size={13} />
@@ -1166,6 +1276,7 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
+          <LockNowButton onLock={() => { void lockActiveProfile(); }} />
           <button className="icon-button theme-toggle" title={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
             aria-label={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
             onClick={() => updateState(current => ({ ...current, theme: current.theme === "dark" ? "light" : "dark" }))}>
@@ -1183,6 +1294,7 @@ export default function App() {
         </div>
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
+      <ReportFlowReturn.Provider value={setFlowReturn}>
       <main ref={contentArea} className="content" data-page={page}><div key={requestedPage} className="page-frame">
         {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
         {subpage && <div className="wallet-trail">
@@ -1235,7 +1347,7 @@ export default function App() {
             : walletProps
               ? <WalletOverview {...walletProps} onOpenWallet={openWallet} onWallets={() => navigate("wallets")} onGovernance={() => navigate("governance")} />
               : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />)}
-          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
+          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps
@@ -1288,13 +1400,14 @@ export default function App() {
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}
           {page === "profile" && <PersonalProfile state={state} onChange={updateState}
             onSwitchProfile={() => { void switchProfile(); }} onAppearance={() => setAction({ kind: "appearance" })} />}
-          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} calendar={calendar} onCalendar={chooseCalendar} onChange={updateState} onChangePassword={() => setAction({ kind: "changePassword" })} onLockProfile={() => { void lockActiveProfile("Profile locked."); }} onExport={() => setAction({ kind: "exportData" })} onClearSettings={() => setAction({ kind: "clearSettings" })} onDeleteAll={() => openDeletion({ kind: "deleteAllWallets" })} onReset={() => setAction({ kind: "reset" })} onChangeNetwork={() => setAction({ kind: "network" })} networkLabel={networkLabel}
+          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} systemLock={systemLock} systemLockError={systemLockError} onSystemLock={enabled => void applySystemLock(enabled, true)} calendar={calendar} onCalendar={chooseCalendar} onChange={updateState} onChangePassword={() => setAction({ kind: "changePassword" })} onLockProfile={() => { void lockActiveProfile("Profile locked."); }} onExport={() => setAction({ kind: "exportData" })} onClearSettings={() => setAction({ kind: "clearSettings" })} onDeleteAll={() => openDeletion({ kind: "deleteAllWallets" })} onReset={() => setAction({ kind: "reset" })} onChangeNetwork={() => setAction({ kind: "network" })} networkLabel={networkLabel}
             localDataFocus={localDataFocus} onLocalDataFocused={() => setLocalDataFocus(false)}
             wallets={{ selectedId: selected?.id ?? null, onChoose: chooseWallet, onOpen: openWallet,
               onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openDeletion({ kind: "deleteWallet", wallet }, openRowFlow),
               focusId: rowFocus, onFocusTaken: () => setRowFocus(null), onShowPhrase: wallet => openRowFlow({ kind: "showPhrase", wallet }) }} />}
         </>}
       </div></main>
+      </ReportFlowReturn.Provider>
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onSelect={openWallet} />}
       </div>
     </div>
@@ -1477,10 +1590,9 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
   return tab[0].toUpperCase() + tab.slice(1);
 }
 
-function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
+function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
   const [showMore, setShowMore] = useState(false);
   const proposalReason = useId();
-  const [tab, setTab] = useState<WalletTab>("activity");
   const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
   const displayBalance = (id?: string) => {
     if (state.hideBalances) return "••••";
@@ -1540,7 +1652,7 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
       <nav className="wallet-tabs" aria-label="Wallet sections">
         {(["activity", "governance", "assets"] as const).map(item => {
           const Icon = item === "activity" ? Activity : item === "governance" ? Vote : Layers3;
-          return <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => item === "assets" ? onNavigate("assets") : setTab(item)}>
+          return <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => item === "assets" ? onNavigate("assets") : onTab(item)}>
             <Icon size={16} aria-hidden="true" />{walletTabLabel(item, selected.kind)}
           </button>;
         })}
@@ -1626,8 +1738,6 @@ function Receive({ selected, onSetup }: { selected: Profile | null; onSetup: (st
   return <section className="simple-empty-page receive-simple"><span className="simple-empty-icon"><ArrowDownLeft size={27} /></span><h2>Receive address unavailable</h2><p>Connect to verify the saved address against the network.</p>{!selected && <button className="button button-secondary" onClick={() => onSetup()}>Add wallet</button>}</section>;
 }
 
-const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
-
 type LocalDataAction = { kind: "clearSettings" } | { kind: "deleteWallet"; wallet: WalletReference } | { kind: "deleteAllWallets" };
 
 const DELETION_REFUSED = "Finish or close the open signing or recovery-phrase step first. Nothing was deleted.";
@@ -1645,6 +1755,7 @@ const DEVICE_RESETS: Readonly<Record<DeviceSetting, SettingReset>> = {
   sidebarLabels: { label: "Show labels", value: "Off" },
   devMode: { label: "Dev mode", value: "Off" },
   lockMinutes: { label: "Lock profile after", value: LOCK_CHOICES[DEFAULT_LOCK_MINUTES] },
+  lockOnSleep: { label: "Lock on sleep or screen lock", value: "On" },
   calendar: { label: "Calendar", value: "ISO" },
   contactLayout: { label: "Contacts layout", value: "Grid" },
 };
@@ -1700,6 +1811,9 @@ function Settings({
   state,
   lockMinutes,
   onLockMinutes,
+  systemLock,
+  systemLockError,
+  onSystemLock,
   calendar,
   onCalendar,
   onChange,
@@ -1719,8 +1833,11 @@ function Settings({
   networkLabel: string;
   profileId: string;
   state: WalletView;
-  lockMinutes: LockMinutes;
-  onLockMinutes: (minutes: LockMinutes) => void;
+  lockMinutes: LockPeriod;
+  onLockMinutes: (minutes: LockPeriod) => void;
+  systemLock: boolean;
+  systemLockError: boolean;
+  onSystemLock: (enabled: boolean) => void;
   calendar: CalendarMode;
   onCalendar: (mode: CalendarMode) => void;
   onChange: (updater: (current: WalletView) => WalletView) => void;
@@ -1737,7 +1854,6 @@ function Settings({
   const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | UpdateStatus>("idle");
   const [downloadsFailure, setDownloadsFailure] = useState("");
   const offered = usePhraseOffer(profileId, state.profiles);
-  const lockId = useId();
   const localDataHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (!localDataFocus) return;
@@ -1772,13 +1888,8 @@ function Settings({
 
     <section className="panel settings-panel settings-security" aria-labelledby="settings-security">
       <div className="panel-head"><h2 id="settings-security"><ShieldCheck aria-hidden="true" size={19} /> Security</h2></div>
-      <div className="setting-row">
-        <strong id={`${lockId}-label`}>Lock profile after</strong>
-        <select value={lockMinutes} aria-labelledby={`${lockId}-label`} aria-describedby={`${lockId}-hint`} onChange={event => { const minutes = parseLockMinutes(event.target.value); if (minutes) onLockMinutes(minutes); }}>
-          {LOCK_MINUTES.map(minutes => <option key={minutes} value={minutes}>{LOCK_CHOICES[minutes]}</option>)}
-        </select>
-      </div>
-      <p className="settings-copy" id={`${lockId}-hint`}>After this long without a click or key press, the profile vault and all open wallet keys lock, any wallet creation or phrase reveal closes, and you return to the unlock screen. Applies to every profile on this device.</p>
+      {systemLockError && <p role="alert" className="flow-error">Sleep and screen lock could not be confirmed. Use Lock now before leaving this device.</p>}
+      <LockSettings period={lockMinutes} onPeriod={onLockMinutes} systemLock={systemLock} onSystemLock={onSystemLock} />
       <div className="data-actions">
         <button type="button" className="button button-secondary" onClick={onChangePassword}><KeyRound size={16} /> Change profile password</button>
         <button type="button" className="button button-secondary" onClick={onLockProfile}><Lock size={16} /> Lock profile</button>

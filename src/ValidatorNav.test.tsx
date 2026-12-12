@@ -139,3 +139,84 @@ test("the wallet's validator profile is separate from the personal profile and o
   fireEvent.click(await screen.findByRole("button", { name: "Open the Validator page" }));
   expect(await screen.findByRole("heading", { name: "Validator", level: 1 })).toBeTruthy();
 });
+
+test("Back and Alt+Left walk the same wallet and page history without leaving the app", async () => {
+  await open(wallets);
+  const back = screen.getByRole<HTMLButtonElement>("button", { name: "Back to previous page" });
+  expect(back.disabled).toBe(true);
+  const altLeft = () => fireEvent.keyDown(window, { altKey: true, key: "ArrowLeft" });
+  expect(altLeft()).toBe(false);
+
+  await choose("Validator wallet");
+  const side = within(screen.getByRole("complementary", { name: "Your wallets" }));
+  fireEvent.click(side.getByText("Plain wallet").closest("button")!);
+  const detail = await showActions("Plain wallet");
+  fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
+  await screen.findByText("Not registered");
+  fireEvent.click(screen.getByRole("button", { name: "Contacts" }));
+  fireEvent.click(screen.getByRole("button", { name: "Contacts" }));
+  expect(back.disabled).toBe(false);
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  fireEvent.keyDown(window, { altKey: true, ctrlKey: true, key: "ArrowLeft" });
+  fireEvent.keyDown(window, { altKey: true, key: "ArrowLeft", repeat: true });
+  expect(screen.getByRole("heading", { level: 1, name: "Contacts" })).toBeTruthy();
+
+  fireEvent.click(back);
+  await screen.findByText("Not registered");
+  expect(screen.getByText("Plain wallet", { selector: ".wallet-trail-identity strong" })).toBeTruthy();
+  expect(altLeft()).toBe(false);
+  expect(await screen.findByRole("heading", { name: "Plain wallet", level: 2 })).toBeTruthy();
+  fireEvent.click(back);
+  const validator = await showActions("Validator wallet");
+  expect(validator.getByRole("button", { name: "Validator dashboard" })).toBeTruthy();
+  expect(altLeft()).toBe(false);
+  expect(await screen.findByRole("heading", { name: "Wallets", level: 1 })).toBeTruthy();
+  fireEvent.click(back);
+  await screen.findByRole("heading", { name: "Overview", level: 1 });
+  expect(back.disabled).toBe(true);
+  expect(altLeft()).toBe(false);
+  expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+});
+
+test("Back exits a wallet action first without saving or adding the action to history", async () => {
+  await open(wallets);
+  const detail = await choose("Validator wallet");
+  fireEvent.click(detail.getByRole("button", { name: "Rename wallet" }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Unsaved" } });
+  fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+  await screen.findByRole("heading", { name: "Validator wallet", level: 2 });
+  expect(screen.queryByDisplayValue("Unsaved")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to previous page" }));
+  await screen.findByRole("heading", { name: "Wallets", level: 1 });
+});
+
+test("wallet setup offers Back and Lock now without adding the import form to history", async () => {
+  await open(wallets);
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  const startImport = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Add wallet" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
+  };
+  await startImport();
+  fireEvent.keyDown(window, { altKey: true, key: "ArrowLeft" });
+  await screen.findByRole("heading", { name: "Wallets", level: 1 });
+  await startImport();
+  fireEvent.click(screen.getByRole("button", { name: "Lock now" }));
+  await screen.findByRole("button", { name: "Unlock profile" });
+  expect(screen.queryByRole("button", { name: "Back to previous page" })).toBeNull();
+  expect(screen.queryByLabelText(/^Recovery phrase/, { selector: "textarea" })).toBeNull();
+  expect(testVault.isUnlocked()).toBe(false);
+});
+
+test("returning from the directory restores the selected wallet tab", async () => {
+  await open(wallets);
+  const wallet = await choose("Plain wallet");
+  fireEvent.click(wallet.getByRole("button", { name: "Validators" }));
+  fireEvent.click(wallet.getByRole("button", { name: "Open Validators" }));
+  await screen.findByRole("heading", { name: "Validators", level: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "Back to previous page" }));
+  await screen.findByRole("heading", { name: "This wallet's vote" });
+  const tabs = within(screen.getByRole("navigation", { name: "Wallet sections" }));
+  expect(tabs.getByRole("button", { name: "Validators" }).getAttribute("aria-pressed")).toBe("true");
+});

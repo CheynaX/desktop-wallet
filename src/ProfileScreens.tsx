@@ -12,16 +12,18 @@ import type { ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
 import { pickerLead } from "./networkText";
-import { MIN_PASSWORD_CHARS } from "./keys";
+import { lockCount, MIN_PASSWORD_CHARS } from "./keys";
 import { passwordProblem, pqErrorText } from "./pqKeys";
 import { afterPaint } from "./afterPaint";
 import "./profile-flows.css";
 
 /** `banner`, when given, shows above the screen's content: an app-wide notice, such as an alert. */
-export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, banner, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; banner?: ReactNode; children: ReactNode }) {
+export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, banner, controls, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; banner?: ReactNode; controls?: ReactNode; children: ReactNode }) {
   return <div className="profile-flow-screen" data-theme={theme}>
     <WalletBackdrop backgroundId={backgroundId} motion={backgroundMotion} />
-    <header className="profile-flow-top"><Brand /><span>Wallet · v{APP_VERSION}</span></header>
+    <header className={controls ? "profile-flow-top with-controls" : "profile-flow-top"}>
+      <Brand /><span>Wallet · v{APP_VERSION}</span>{controls}
+    </header>
     <main className="profile-flow-main">{banner}{children}</main>
   </div>;
 }
@@ -129,7 +131,9 @@ export function ProfileChooser({
     setBusy(true);
     setSaveError("");
     try {
+      const before = lockCount();
       await afterPaint();
+      if (lockCount() !== before) throw new Error("The profile locked. Try again.");
       if (action.kind === "remove") {
         const auth: RemoveProfileAuth = forgotPassword || action.profile.requiresMigration
           ? { forceConfirmName: confirmName.trim() }
@@ -331,7 +335,9 @@ export function Onboarding({
     setBusy(true);
     setError("");
     try {
+      const before = lockCount();
       await afterPaint();
+      if (lockCount() !== before) throw new Error("The profile locked. Try again.");
       await onFinish(profileName.trim(), network, avatarId, backgroundId, backgroundMotion, password);
     } catch (reason) {
       setError(pqErrorText(reason, "Could not save the profile."));

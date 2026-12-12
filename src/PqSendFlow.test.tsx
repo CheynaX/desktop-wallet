@@ -206,7 +206,7 @@ test("wallets and contacts are distinct choices on every recipient, without crea
   choose("My wallets", /Other wallet/);
   expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(SECOND);
   fireEvent.click(button("Multiple recipients"));
-  expect(screen.queryByRole("button", { name: "Send all" })).toBeNull();
+  expect(button("Max").disabled).toBe(true);
   fireEvent.click(button("Choose from contacts and wallets for recipient 1"));
   choose("Contacts", /Ari/);
   fireEvent.click(button("Choose from contacts and wallets for recipient 2"));
@@ -228,7 +228,7 @@ test("a private picker hides wallet and contact addresses and still works with n
   expect(document.body.textContent).not.toContain(FIRST);
   expect(document.body.textContent).not.toContain(SECOND);
   expect(document.body.textContent).not.toContain(OWN.slice(0, 10));
-  expect(button("Send all").getAttribute("aria-describedby")).toBe("send-all-privacy");
+  expect(button("Max").getAttribute("aria-describedby")).toBe(screen.getByText(/Max will show the amount/).id);
   expect(props.operations.balance).not.toHaveBeenCalled();
   view.rerender(<PqSendFlow {...props} contacts={[]} privateMode />);
   expect(screen.getByText("No contacts saved yet.")).toBeTruthy();
@@ -237,7 +237,7 @@ test("a private picker hides wallet and contact addresses and still works with n
   expect(document.querySelector(".send-contact")).toBeNull();
 });
 
-test("invalid addresses block review and Send all, with the reason next to the input", () => {
+test("invalid addresses block review and Max, with the reason next to the input", () => {
   render(<PqSendFlow {...sendProps()} />);
   expect(button("Review transaction").disabled).toBe(true);
   fill(FIRST.slice(0, -1) + "q", "1");
@@ -248,7 +248,7 @@ test("invalid addresses block review and Send all, with the reason next to the i
   expect(address.getAttribute("aria-describedby")).toBe(reason.id);
   expect(address.closest(".field")?.contains(reason)).toBe(true);
   expect(button("Review transaction").disabled).toBe(true);
-  expect(button("Send all").disabled).toBe(true);
+  expect(button("Max").disabled).toBe(true);
   fill(FIRST, "1");
   expect(address.getAttribute("aria-invalid")).toBe("false");
   expect(screen.queryByRole("alert")).toBeNull();
@@ -256,15 +256,16 @@ test("invalid addresses block review and Send all, with the reason next to the i
   expect(named("id_link_open")).toHaveLength(0);
 });
 
-test("Send all uses the current signer, memo, fresh balance and an unsigned fixed-size payment to quote the exact fee", async () => {
+test("Max uses the current signer, memo, fresh balance and an unsigned fixed-size payment to quote the exact fee", async () => {
   const props = sendProps();
   const signer = vi.fn(async () => { keys.add(77); return 77; });
   render(<PqSendFlow {...props} signer={signer} />);
   fill(SECOND, "");
   fireEvent.change(screen.getByLabelText(/Memo/), { target: { value: " memo 🧊 " } });
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await waitFor(() => expect(readAmount()).toBe("249.832250000000000001"));
   expect(props.operations.balance).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/minus the 0\.040375 ROOT network fee/)).toBeTruthy();
   expect(named("id_draft_transfer")[0].args).toMatchObject({ key: 77, memo: "memo 🧊", outputs: JSON.stringify([{ address: SECOND, amount: "1" }]) });
   expect(drafts.size).toBe(0);
   expect(named("id_draft_release")).toHaveLength(1);
@@ -287,12 +288,11 @@ test("a fee or balance change on review updates the amount, drops that draft and
   const props = sendProps();
   const first = render(<PqSendFlow {...props} />);
   fill(FIRST, "");
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - BigInt(FLOOR)))));
-  // A connection check remounts the form. The Send all intent must survive it too.
+  // A connection check remounts the form. The Max intent must survive it too.
   first.unmount();
   render(<PqSendFlow {...props} />);
-  fireEvent.change(screen.getByLabelText(/Memo/), { target: { value: "longer memo" } });
   const fee = BigInt(FLOOR) + 1n;
   behavior.tamperPreview = preview => { preview.fee = preview.feeFloor = fee.toString(); };
   fireEvent.click(button("Review transaction"));
@@ -308,24 +308,103 @@ test("a fee or balance change on review updates the amount, drops that draft and
   fireEvent.click(button("Review transaction"));
   const review = within(await findReview());
   expect(review.getByText(/1 base units/)).toBeTruthy();
-  expect(review.getByText("longer memo")).toBeTruthy();
+
   expect(drafts.size).toBe(1);
   expect(named("id_draft_sign")).toHaveLength(0);
 });
 
-test("Send all refuses insufficient funds, unavailable balances and unverified fees without retaining a draft", async () => {
+test("Max invalidates old amounts immediately and refreshes the fee for the latest memo and recipient", async () => {
+  const props = sendProps();
+  render(<PqSendFlow {...props} />);
+  fill(FIRST, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - BigInt(FLOOR)))));
+  behavior.tamperPreview = preview => { preview.fee = preview.feeFloor = "100"; };
+  fireEvent.change(screen.getByLabelText(/Memo/), { target: { value: "a longer memo" } });
+  expect(readAmount()).toBe("");
+  expect(button("Review transaction").disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: SECOND } });
+  await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - 100n))));
+  expect(named("id_draft_transfer").at(-1)?.args).toMatchObject({ memo: "a longer memo", outputs: JSON.stringify([{ address: SECOND, amount: "1" }]) });
+  expect(drafts.size).toBe(0);
+  fireEvent.click(button("Multiple recipients"));
+  expect(button("Max").disabled).toBe(true);
+  props.operations.balance.mockResolvedValue(101n);
+  fireEvent.click(button("One recipient"));
+  expect(readAmount()).toBe("");
+  await waitFor(() => expect(readAmount()).toBe("0.000000000000000001"));
+  expect(named("id_draft_sign")).toHaveLength(0);
+  fireEvent.click(button("Review transaction"));
+  expect(within(await findReview()).getByText("a longer memo")).toBeTruthy();
+});
+
+test("new block fees and observed balance changes refresh Max before review", async () => {
+  const props = sendProps();
+  const view = render(<PqSendFlow {...props} height={7n} />);
+  fill(FIRST, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - BigInt(FLOOR)))));
+  behavior.tamperPreview = preview => { preview.fee = preview.feeFloor = "900"; };
+  view.rerender(<PqSendFlow {...props} height={8n} />);
+  await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - 900n))));
+  props.operations.balance.mockResolvedValue(901n);
+  view.rerender(<PqSendFlow {...props} height={8n} balance={901n} />);
+  await waitFor(() => expect(readAmount()).toBe("0.000000000000000001"));
+  expect(drafts.size).toBe(0);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("typing a manual amount cancels a Max refresh that is still reading the network", async () => {
+  const props = sendProps();
+  render(<PqSendFlow {...props} />);
+  fill(FIRST, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - BigInt(FLOOR)))));
+  let resolve!: (balance: bigint) => void;
+  props.operations.balance.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  fireEvent.change(screen.getByLabelText(/Memo/), { target: { value: "editing" } });
+  await waitFor(() => expect(props.operations.balance).toHaveBeenCalledTimes(2));
+  expect(screen.getByLabelText("Amount in ROOT").matches(":disabled")).toBe(false);
+  fill(FIRST, "2");
+  await act(async () => { resolve(SPENDABLE + 100n); });
+  expect(readAmount()).toBe("2");
+  expect(drafts.size).toBe(0);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("review refuses an increased Max fee even when a matching deposit keeps the amount the same", async () => {
+  const props = sendProps();
+  render(<PqSendFlow {...props} />);
+  fill(FIRST, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe(format(String(SPENDABLE - BigInt(FLOOR)))));
+  props.operations.balance.mockResolvedValue(SPENDABLE + 1n);
+  behavior.tamperPreview = preview => { preview.fee = preview.feeFloor = (BigInt(FLOOR) + 1n).toString(); };
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/balance or fee changed/);
+  expect(screen.getByText(/0\.040375000000000001 ROOT network fee/)).toBeTruthy();
+  expect(drafts.size).toBe(0);
+  props.operations.balance.mockResolvedValue(1n);
+  fireEvent.click(button("Review transaction"));
+  await screen.findByText(/does not cover/);
+  expect(readAmount()).toBe("");
+  expect(button("Review transaction").disabled).toBe(true);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("Max refuses insufficient funds, unavailable balances and unverified fees without retaining a draft", async () => {
   const props = sendProps();
   props.operations.balance.mockResolvedValueOnce(BigInt(FLOOR)).mockRejectedValueOnce(new Error("Balance unavailable."));
   render(<PqSendFlow {...props} />);
   fill(SECOND, "1");
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   expect((await screen.findByRole("alert")).textContent).toContain("does not cover");
   expect(readAmount()).toBe("");
   expect(button("Review transaction").disabled).toBe(true);
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Balance unavailable."));
   behavior.tamperPreview = preview => { preview.fee = "1"; };
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/fee could not be verified/));
   expect(drafts.size).toBe(0);
   expect(readAmount()).toBe("");
@@ -333,13 +412,13 @@ test("Send all refuses insufficient funds, unavailable balances and unverified f
   expect(named("id_signed_submit")).toHaveLength(0);
 });
 
-test("a lock during the balance read discards a late Send all result", async () => {
+test("a lock during the balance read discards a late Max result", async () => {
   const props = sendProps();
   let resolve!: (value: bigint) => void;
   props.operations.balance.mockReturnValueOnce(new Promise(done => { resolve = done; }));
   render(<PqSendFlow {...props} />);
   fill(SECOND, "");
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await waitFor(() => expect(props.operations.balance).toHaveBeenCalled());
   await act(async () => { lockAll(); resolve(SPENDABLE); });
   expect(readAmount()).toBe("");
@@ -347,11 +426,11 @@ test("a lock during the balance read discards a late Send all result", async () 
   expect(named("id_draft_sign")).toHaveLength(0);
 });
 
-test("a computed amount belongs to its sender and a manual amount cancels Send all", async () => {
+test("a computed amount belongs to its sender and a manual amount cancels Max", async () => {
   const props = sendProps();
   const view = render(<PqSendFlow {...props} key={WALLET.id} />);
   fill(FIRST, "");
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await screen.findByText(/Both are checked again on review/);
   fireEvent.change(screen.getByLabelText("From wallet"), { target: { value: SECOND_WALLET.id } });
   view.rerender(<PqSendFlow {...props} selected={SECOND_WALLET} key={SECOND_WALLET.id} />);
@@ -359,7 +438,7 @@ test("a computed amount belongs to its sender and a manual amount cancels Send a
   expect(screen.queryByText(/Both are checked again on review/)).toBeNull();
   fireEvent.change(screen.getByLabelText("From wallet"), { target: { value: WALLET.id } });
   view.rerender(<PqSendFlow {...props} key={WALLET.id} />);
-  fireEvent.click(button("Send all"));
+  fireEvent.click(button("Max"));
   await screen.findByText(/Both are checked again on review/);
   fill(FIRST, "2");
   fireEvent.click(button("Review transaction"));

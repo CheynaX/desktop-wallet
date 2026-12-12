@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { Flow } from "./Flow";
+import { BackButton, LockNowButton } from "./HeaderNavigation";
 import { ProfileFlowScreen } from "./ProfileScreens";
 import { lockCount } from "./keys";
 import { keystoresPersist, removeKeystore } from "./keystores";
@@ -33,6 +34,7 @@ export function CreateWalletFlow({
   mode = "create",
   onFinish,
   onExit,
+  onLock,
 }: {
   theme: "light" | "dark";
   banner?: ReactNode;
@@ -42,6 +44,7 @@ export function CreateWalletFlow({
   mode?: "create" | "import";
   onFinish: (wallet: WalletReference) => Promise<void>;
   onExit: () => void;
+  onLock?: () => void;
 }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState("Main wallet");
@@ -248,7 +251,11 @@ export function CreateWalletFlow({
     }
   }
 
-  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner}>
+  const controls = onLock && <div className="wallet-setup-controls">
+    <BackButton onBack={busy ? undefined : onExit} />
+    <LockNowButton onLock={onLock} />
+  </div>;
+  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner} controls={controls}>
     <Flow title={mode === "import" ? "Import a wallet" : "Create a new wallet"} steps={mode === "import" ? [
       { id: "phrase", title: "Recovery phrase" },
       { id: "save", title: "Name & save" }

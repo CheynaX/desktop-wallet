@@ -16,6 +16,8 @@ import {
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSentences";
+import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
+import { checkedFee, MAX_CHANGED } from "./maxTransfer";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { WatchStopped } from "./WatchStopped";
@@ -127,7 +129,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   // Set when a lock released the key while this form was open: the form stays and asks for the password.
   const [lockedNotice, setLockedNotice] = useState(false);
   const [picker, setPicker] = useState<string | null>(null);
-  const [sendAll, setSendAll] = useState(restored?.sendAll ?? false);
+  const [max, setMax] = useState<MaxQuote>(restored?.max ?? null);
   const [review, setReview] = useState<Review | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
   const [txState, setTxState] = useState<TxState>({ kind: "waiting" });
@@ -188,8 +190,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   // does not empty them (sendForm.ts). A sent transfer ends them.
   useEffect(() => {
     if (!selected) return;
-    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, { mode, single, rows, memo, sendAll });
-  }, [profileId, selected, sent, mode, single, rows, memo, sendAll]);
+    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, { mode, single, rows, memo, max });
+  }, [profileId, selected, sent, mode, single, rows, memo, max]);
 
   useEffect(() => {
     mounted.current = true;
@@ -250,40 +252,51 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     if (busy || fromPending || !onFrom || id === walletId || !senders.some(wallet => wallet.id === id)) return;
     // Explicit switches keep typed details. The new wallet must calculate its own amount and build its own draft.
     if (!savedSendForm(profileId, id)) {
-      saveSendForm(profileId, id, { mode, single: sendAll ? { ...single, amount: "" } : single, rows, memo, sendAll: false });
+      saveSendForm(profileId, id, { mode, single: max ? { ...single, amount: "" } : single, rows, memo, max: null });
     }
     onFrom(id);
   };
   const editing = () => { setPicker(null); setError(unknown ? MAY_HAVE_BEEN_RECEIVED : ""); };
+  const refreshMax = () => {
+    if (!max) return;
+    setSingle(current => ({ ...current, amount: "" }));
+    setMax("refresh");
+  };
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   const recipientField = (row: Entry, index?: number) => <RecipientField
     row={row} number={index === undefined ? undefined : index + 1} groups={groups} privateMode={privateMode}
     problem={problems[index ?? 0]} open={picker === row.id} toggle={() => setPicker(picker === row.id ? null : row.id)}
     onAddress={value => {
       editing();
-      if (index === undefined) setSingle(current => ({ ...current, recipient: value }));
-      else updateRow(row.id, "recipient", value);
+      if (index === undefined) {
+        refreshMax();
+        setSingle(current => ({ ...current, recipient: value }));
+      } else updateRow(row.id, "recipient", value);
     }} />;
   // A change of a field after a review needs a new one: the screen is the details again, with no draft.
   // `unknown` stays: dropping a review settles nothing about a try that got no answer.
   const dropReview = async (current: Review | null) => { setReview(null); setKept(false); if (current) await releaseDraft(current.draft); };
 
-  async function step(run: () => Promise<void>) {
+  async function step(run: () => Promise<void>, refresh?: AbortSignal) {
     if (working.current) return;
+    // An automatic quote may run while the holder types. It never opens a key
+    // or advances to review, and a new edit cancels it.
+    if (refresh) return run();
     working.current = true;
     setBusy(true); setError(""); setStatus("Working with the network…");
     try { await run(); } finally { working.current = false; if (mounted.current) setBusy(false); }
   }
 
-  const prepare = (fillAll = false) => step(async () => {
+  const prepare = (fillMax = false, refresh?: AbortSignal) => step(async () => {
     const beforeLock = lockCount();
-    const stillOpen = () => mounted.current && lockCount() === beforeLock && identityChecked(net);
-    const useAll = mode === "single" && (fillAll || sendAll);
-    setPicker(null);
+    const stillOpen = () => mounted.current && lockCount() === beforeLock && identityChecked(net)
+      && (!refresh || (!refresh.aborted && !working.current));
+    const useMax = mode === "single" && (fillMax || max !== null);
+    if (!refresh) setPicker(null);
     // A failed calculation must never leave a previous amount ready for review.
-    if (fillAll) {
+    if (fillMax && !refresh) {
       setSingle(current => ({ ...current, amount: "" }));
-      setSendAll(false);
+      setMax(null);
     }
     // Nothing is built through a connection whose chain identity a failed read left unchecked.
     if (!identityChecked(net)) return;
@@ -293,8 +306,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     if (earlier !== undefined && reader) {
       let state: TxState;
       try { state = await transactionState(reader, selected.address, earlier); }
-      catch (reason) { if (mounted.current) setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared.", symbol), true)); return; }
-      if (!mounted.current) return;
+      catch (reason) { if (stillOpen()) setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared.", symbol), true)); return; }
+      if (!stillOpen()) return;
       if (state.kind !== "waiting") {
         // The chain answered for that transaction: it is settled, and this press drafts nothing.
         settleUnresolved(selected.address, earlier, chain); setUnknown(false);
@@ -306,7 +319,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     try {
       // Transfer amounts are fixed-width u128 values. One base unit gives the exact fee for
       // this recipient, memo and signer without risking an overflow from adding the fee.
-      const paymentsToBuild = fillAll ? [{ ...single, amount: await formatBaseUnits("1") }] : entries;
+      const paymentsToBuild = fillMax ? [{ ...single, amount: await formatBaseUnits("1") }] : entries;
       const outputs = await transferOutputs(paymentsToBuild, text => addressProblem(net, text), symbol);
       if (!stillOpen()) return;
       if (memoTooLong) throw new Error(`A memo holds at most ${TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.`);
@@ -314,6 +327,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
       let key = pqKeyFor(walletId);
       if (!key) {
+        if (refresh) return;
         const place = { index: selected.index ?? 0, address: selected.address };
         const oldPassword = legacyPasswordNeeded ? (passwordField.current?.value ?? "") : undefined;
         if (passwordField.current) passwordField.current.value = "";
@@ -354,23 +368,22 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       if (!stillOpen()) return;
       const problem = previewProblem(made.preview, outputs, memo, selected.address, pin, link.current, symbol);
       if (problem) throw new Error(`${problem} Nothing was signed.`);
-      if (useAll) {
+      if (useMax) {
         if (!operations) throw new Error("The available balance could not be checked.");
-        const fee = made.preview.fee;
-        if (typeof fee !== "string" || fee !== made.preview.feeFloor || !/^(0|[1-9][0-9]*)$/.test(fee)) throw new Error("The network fee could not be verified.");
+        const fee = checkedFee(made.preview);
         const spendable = await operations.balance();
         if (!stillOpen()) return;
-        const amount = spendable - BigInt(fee);
+        const amount = spendable - fee;
         if (amount <= 0n) throw new Error("The available balance does not cover the network fee and a transfer.");
         // Review uses a new draft for the actual payment. Never advance with an amount
         // that changed after the user pressed Review, even if the new fee is lower.
-        if (fillAll || amount.toString() !== outputs[0].amount) {
+        if (fillMax || !max || max === "refresh" || max.fee !== made.preview.fee || amount.toString() !== outputs[0].amount) {
           const display = await formatBaseUnits(amount.toString());
           if (!stillOpen()) return;
           setSingle(current => ({ ...current, amount: display }));
-          setSendAll(true);
-          if (!fillAll) throw new Error("The balance or fee changed. Check the updated amount and review again.");
-          if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
+          setMax({ fee: made.preview.fee, height, balance });
+          if (!fillMax) setError(keepUncertainty(MAX_CHANGED, unknownNow.current));
+          else if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
           return;
         }
       }
@@ -385,11 +398,16 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, total: leaving } });
       if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
     } catch (reason) {
+      if (refresh && !stillOpen()) return;
+      if (useMax && stillOpen()) {
+        setSingle(current => ({ ...current, amount: "" }));
+        setMax(null);
+      }
       setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared.", symbol), unknownNow.current));
     } finally {
       if (pendingDraft !== undefined) await releaseDraft(pendingDraft);
     }
-  });
+  }, refresh);
 
   const confirm = () => step(async () => {
     if (!review || !link.current) return;
@@ -498,26 +516,25 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           <h3>Who are you sending to?</h3>
           <div className="segmented" role="group" aria-label="Transfer type">
             <button type="button" aria-pressed={mode === "single"} className={mode === "single" ? "selected" : ""} onClick={() => { editing(); setMode("single"); }}>One recipient</button>
-            <button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => { editing(); setMode("multiple"); }}>Multiple recipients</button>
+            <button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => { editing(); refreshMax(); setMode("multiple"); }}>Multiple recipients</button>
           </div>
         </div>
         {hasCustomAssets && onAssets && <p className="flow-note">This wallet also holds IceRoot native assets. <button type="button" className="text-link" onClick={onAssets}>Send from Assets <ArrowRight size={14} /></button></p>}
         {mode === "single" ? <>
           {recipientField(single)}
           <div className="field">
-            <div className="send-amount-label">
-              <label htmlFor="send-amount">Amount</label>
-              <button type="button" className="text-link" disabled={needsAddress || memoTooLong || !operations}
-                aria-describedby={privateMode && !sendAll ? "send-all-privacy" : undefined} onClick={() => void prepare(true)}>Send all</button>
-            </div>
-            <div className="amount-input"><input id="send-amount" aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60}
-              value={single.amount} onChange={event => {
-                editing(); setSendAll(false); setSingle(current => ({ ...current, amount: event.target.value }));
-              }} placeholder="0.00" /><span>{symbol}</span></div>
-            {privateMode && !sendAll && <small id="send-all-privacy">Send all will show the amount after fees, even with balances hidden.</small>}
-            {sendAll && <small role="status">Available balance minus the network fee. Both are checked again on review.</small>}
+            <label htmlFor="send-amount">Amount</label>
+            <MaxAmount quote={max} ticker={symbol} disabled={needsAddress || memoTooLong || !operations || busy || !!fromPending} unlocked={!locked}
+              recipient={single.recipient} memo={memo} height={height} balance={balance}
+              privateMode={privateMode} onMax={refresh => void prepare(true, refresh)}>
+              <div className="amount-input"><input id="send-amount" aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60}
+                value={single.amount} onChange={event => {
+                  editing(); setMax(null); setSingle(current => ({ ...current, amount: event.target.value }));
+                }} placeholder="0.00" /><span>{symbol}</span></div>
+            </MaxAmount>
           </div>
         </> : <div className="flow-recipients">
+          <MultipleMax />
           {rows.map((row, index) => <div className="flow-recipient" key={row.id}>
             <div className="flow-recipient-heading">
               <span>Recipient {index + 1}</span>
@@ -535,7 +552,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         </div>}
         <div className="field">
           <label htmlFor="send-memo">Memo <em>optional</em></label>
-          <textarea id="send-memo" aria-describedby="send-memo-help" rows={2} value={memo} onChange={event => { editing(); setMemo(event.target.value); }} placeholder="A note for this transfer" />
+          <textarea id="send-memo" aria-describedby="send-memo-help" rows={2} value={memo} onChange={event => { editing(); refreshMax(); setMemo(event.target.value); }} placeholder="A note for this transfer" />
           <small id="send-memo-help">Memos are public. Keep personal details out. <span>{bytes(memo.trim())} of {TRANSFER_LIMITS.maxMemoBytes} bytes</span></small>
         </div>
         {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}

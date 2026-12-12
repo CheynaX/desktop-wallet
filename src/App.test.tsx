@@ -56,6 +56,8 @@ vi.mock("./NetworkPicker", async original => ({
 
 // The app opens its network with openNetwork and keeps its encrypted vaults in profileVault.ts; both are
 // replaced here: the network by the recorded devnet, the vaults by the in-memory harness.
+const system = vi.hoisted(() => ({ configure: vi.fn<(_enabled: boolean, _onLock: () => void) => Promise<void>>().mockResolvedValue(undefined) }));
+vi.mock("./systemLock", () => ({ configureSystemLock: system.configure }));
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
 vi.mock("./profileVault", async original => {
@@ -1276,7 +1278,7 @@ async function idleWithOpenKey(strict = false) {
 
 /** The auto-lock choice in Settings > Security. */
 async function lockChoice(): Promise<HTMLSelectElement> {
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
   return within(await screen.findByRole("region", { name: "Security" })).getByLabelText<HTMLSelectElement>(LOCK_LABEL);
 }
 
@@ -1295,9 +1297,127 @@ test.each([...LOCK_MINUTES])("a stored %i-minute auto-lock locks the profile and
   } finally { lockAll(); window.localStorage.clear(); vi.useRealTimers(); }
 });
 
+test.each(["60", "240", "480", "session"])("extending the lock to %s requires confirmation once and only the preference survives restart", async value => {
+  localStorage.clear();
+  try {
+    await idleWithOpenKey();
+    const choice = await lockChoice();
+    const security = within(screen.getByRole("region", { name: "Security" }));
+    const change = () => fireEvent.change(choice, { target: { value } });
+    change();
+    expect(security.getByRole("alert").textContent).toContain("Anyone with access to this device can send funds while the wallet is unlocked.");
+    expect(localStorage.getItem(LOCK_KEY)).toBeNull();
+    fireEvent.click(security.getByRole("button", { name: "Cancel" }));
+    expect(choice.value).toBe("5");
+    expect(localStorage.getItem(LOCK_KEY)).toBeNull();
+    change();
+    fireEvent.click(security.getByRole("button", { name: "Confirm" }));
+    expect(security.queryByRole("alert")).toBeNull();
+    expect(choice.value).toBe(value);
+    expect(testVault.isUnlocked()).toBe(true);
+    expect(Object.entries(localStorage)).toEqual([[LOCK_KEY, value]]);
+    expect(testVault.mocks.save).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    await screen.findByRole("button", { name: "Unlock profile" });
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(anyOpen()).toBe(false);
+    cleanup();
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    expect((await lockChoice()).value).toBe(value);
+    expect(screen.queryByText(/Anyone with access/)).toBeNull();
+    expect(testVault.mocks.unlock).toHaveBeenCalledTimes(2);
+  } finally { localStorage.clear(); }
+});
+
+test("a pending change keeps the current timer and cannot arm itself when it expires", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await idleWithOpenKey();
+    fireEvent.change(await lockChoice(), { target: { value: "session" } });
+    await vi.advanceTimersByTimeAsync(lockMs(5) + 1000);
+    expect(await screen.findByRole("button", { name: "Unlock profile" })).toBeTruthy();
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(localStorage.getItem(LOCK_KEY)).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+test("session mode survives inactivity and changing windows, until Lock now", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  localStorage.setItem(LOCK_KEY, "session");
+  try {
+    await idleWithOpenKey();
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    expect(testVault.isUnlocked()).toBe(true);
+    expect(isHeld("wallet")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Lock now" }));
+    expect(await screen.findByRole("button", { name: "Unlock profile" })).toBeTruthy();
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(anyOpen()).toBe(false);
+  } finally { localStorage.clear(); vi.useRealTimers(); }
+});
+
+test("sleep and screen lock start enabled, respect the separate switch across restarts and end even an untimed session", async () => {
+  localStorage.setItem(LOCK_KEY, "session");
+  try {
+    await idleWithOpenKey(true);
+    await lockChoice();
+    const toggle = () => screen.getByRole("switch", { name: "Lock on sleep or screen lock" });
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await act(async () => { fireEvent.click(toggle()); });
+    expect(localStorage.getItem(DEVICE_SETTINGS.lockOnSleep)).toBe("0");
+    expect(system.configure.mock.calls.at(-1)?.[0]).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Lock now" }));
+    await screen.findByRole("button", { name: "Unlock profile" });
+    cleanup();
+    await idleWithOpenKey();
+    await lockChoice();
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await act(async () => { fireEvent.click(toggle()); });
+    const [enabled, reportLock] = system.configure.mock.calls.at(-1)!;
+    expect(enabled).toBe(true);
+    expect(localStorage.getItem(DEVICE_SETTINGS.lockOnSleep)).toBe("1");
+    await act(async () => { reportLock(); });
+    expect(screen.getByText("Profile locked because the device went to sleep or the screen locked.")).toBeTruthy();
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(anyOpen()).toBe(false);
+  } finally { localStorage.clear(); }
+});
+
+test("a rejected native request leaves the previous sleep setting in effect and shows a persistent warning", async () => {
+  localStorage.setItem(DEVICE_SETTINGS.lockOnSleep, "0");
+  try {
+    await idleWithOpenKey();
+    await lockChoice();
+    const toggle = screen.getByRole("switch", { name: "Lock on sleep or screen lock" });
+    system.configure.mockRejectedValueOnce(new Error("unavailable"));
+    fireEvent.click(toggle);
+    expect(await screen.findByText(/Sleep and screen lock could not be confirmed/)).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(DEVICE_SETTINGS.lockOnSleep)).toBe("0");
+  } finally { localStorage.clear(); }
+});
+
+test("a late unlock cannot bring a profile back after the system locks", async () => {
+  let resume!: () => void;
+  const original = testVault.mocks.unlock.getMockImplementation()!;
+  testVault.mocks.unlock.mockImplementationOnce(async (...args) => {
+    await new Promise<void>(resolve => { resume = resolve; });
+    return original(...args);
+  });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await vi.waitFor(() => expect(resume).toBeDefined());
+  await act(async () => { system.configure.mock.calls.at(-1)![1](); });
+  await act(async () => { resume(); });
+  expect(testVault.isUnlocked()).toBe(false);
+  expect(screen.getByRole("button", { name: "Unlock profile" })).toBeTruthy();
+});
+
 test("an auto-lock period stored that is not offered gives five minutes, and Settings shows five", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  window.localStorage.setItem(LOCK_KEY, "60");
+  window.localStorage.setItem(LOCK_KEY, "61");
   try {
     await idleWithOpenKey();
     expect((await lockChoice()).value).toBe("5");
@@ -1333,8 +1453,8 @@ test("a period chosen in Settings counts from the choice, releases no key then, 
     await idleWithOpenKey();
     const choice = await lockChoice();
     expect(choice.value).toBe("30");
-    expect([...choice.options].map(option => option.text)).toEqual(["1 minute", "5 minutes", "15 minutes", "30 minutes"]);
-    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent).toBe("After this long without a click or key press, the profile vault and all open wallet keys lock, any wallet creation or phrase reveal closes, and you return to the unlock screen. Applies to every profile on this device.");
+    expect([...choice.options].map(option => option.text)).toEqual(["1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour", "4 hours", "8 hours", "Do not lock automatically"]);
+    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent).toBe("After this long without a click or key press, your profile and wallet keys lock. Wallet creation and recovery phrase screens close. This applies to every profile on this device.");
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     fireEvent.change(choice, { target: { value: "1" } });
     expect(anyOpen()).toBe(true);
@@ -2942,7 +3062,7 @@ function Keeping() {
   return null;
 }
 
-test("the inactivity lock keeps a sent-transaction result screen while releasing wallet keys", async () => {
+test("the inactivity lock closes the vault even on a transaction result and warns against repeating it", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     mocks.open.mockReturnValue(new Promise(() => {}));
@@ -2955,7 +3075,8 @@ test("the inactivity lock keeps a sent-transaction result screen while releasing
     window.dispatchEvent(new Event("pointerdown"));
     await vi.advanceTimersByTimeAsync(lockMs(5) + 1000);
     expect(isHeld("wallet")).toBe(false);
-    expect(screen.getByRole("region", { name: "Security" })).toBeTruthy();
+    expect(await screen.findByText(/Check Activity before repeating a transaction/)).toBeTruthy();
+    expect(testVault.isUnlocked()).toBe(false);
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
@@ -3135,7 +3256,7 @@ test("a scoped overview opens the displayed wallet even when a different wallet 
   await vi.waitFor(() => expect(savedSelection("tracked")).toBe(true));
 });
 
-test("a legacy v2 profile shows Upgrade needed on ProfileChooser and migrates into an encrypted v3 profile", async () => {
+test.each([false, true])("a legacy v2 upgrade updates the chooser even if interrupted by a lock (%s)", async interrupted => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   const [address] = recordedAddresses();
   testVault.seed({
@@ -3154,6 +3275,12 @@ test("a legacy v2 profile shows Upgrade needed on ProfileChooser and migrates in
     }],
   });
 
+  if (interrupted) {
+    const migrate = testVault.mocks.migrateBegin.getMockImplementation()!;
+    testVault.mocks.migrateBegin.mockImplementationOnce(async (...args) => ({
+      ...await migrate(...args), remainingLegacyWalletIds: ["w1"],
+    }));
+  }
   render(<App />);
   expect(await screen.findByText("Upgrade needed")).toBeTruthy();
   fireEvent.click(screen.getByText("Old Profile").closest("button")!);
@@ -3164,6 +3291,15 @@ test("a legacy v2 profile shows Upgrade needed on ProfileChooser and migrates in
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: "Set profile password" }));
 
+  if (interrupted) {
+    await screen.findByRole("button", { name: "Skip for now" });
+    await act(async () => { system.configure.mock.calls.at(-1)![1](); });
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(screen.queryByText("Upgrade needed")).toBeNull();
+    fireEvent.click(screen.getByText("Old Profile").closest("button")!);
+    await screen.findByRole("button", { name: "Unlock profile" });
+    return;
+  }
   await screen.findByRole("navigation", { name: "Main navigation" });
   expect(testVault.mocks.migrateBegin).toHaveBeenCalledWith("legacy-1", "upgraded-profile-pass-1");
 

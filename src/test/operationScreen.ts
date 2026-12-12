@@ -45,6 +45,7 @@ export function testOperationScreen(details: Record<string, unknown>, chain: key
         unlock: vi.fn(),
         requireIdentity: vi.fn(),
         burnMinimum: (): bigint | null => null,
+        balance: vi.fn(async () => 1_000_000_000_000_000_000n),
         assetBalances: vi.fn(),
         identity: vi.fn(),
         votingOptions: vi.fn(),

@@ -312,48 +312,64 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   return { refresh: () => reload(), stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
 }
 
-/** A running inactivity lock (`startInactivityLock`). */
+export type LockReason = "idle" | "system" | "pagehide";
+
 export type InactivityLock = {
-  /**
-   * Sets a new period and starts it from now. Releases no key and leaves `lockCount` as it is, so a
-   * step that is waiting for a key goes on.
-   */
-  readonly restart: (afterMs: number) => void;
-  /** Stops the timer and the listeners, and releases every key. A later `restart` does nothing. */
+  /** Null turns off only the inactivity timer. */
+  readonly restart: (afterMs: number | null) => void;
+  readonly systemLock: () => void;
   readonly stop: () => void;
 };
 
-/**
- * Step 4. Desktop only. Releases every key after `afterMs` without a pointer or key press on
- * `target` (the window), calling `onLocked` with whether any key was open before, so the screens
- * can close what holds a secret and say so, and at once when the page goes away (`pagehide`). A
- * period set with `restart` counts from that call, so a shorter period never waits out the rest of
- * the longer one it replaces.
- */
-export function startInactivityLock(target: EventTarget, afterMs: number, onLocked: (keysWereOpen: boolean) => void): InactivityLock {
+/** End the session on page exit or a native lock regardless of the selected idle period. */
+export function startInactivityLock(
+  target: EventTarget,
+  afterMs: number | null,
+  onLocked: (keysWereOpen: boolean, reason: LockReason) => void,
+): InactivityLock {
   let period = afterMs;
+  let deadline: number | null = null;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  function lock(reason: LockReason) {
+    if (stopped) return;
+    clearTimeout(timer);
+    deadline = null;
+    const keysWereOpen = anyOpen();
+    lockAll();
+    onLocked(keysWereOpen, reason);
+  }
   const reset = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      const keysWereOpen = anyOpen();
-      lockAll();
-      onLocked(keysWereOpen);
-    }, period);
+    deadline = period === null ? null : Date.now() + period;
+    if (period !== null) timer = setTimeout(() => lock("idle"), period);
   };
+  // Timers can pause while the device sleeps. Never let the first press
+  // after waking silently renew an expired session.
+  const checkDeadline = () => {
+    if (deadline === null || Date.now() < deadline) return false;
+    lock("idle");
+    return true;
+  };
+  const input = () => { if (!checkDeadline()) reset(); };
+  const hide = () => lock("pagehide");
   reset();
-  target.addEventListener("pointerdown", reset);
-  target.addEventListener("keydown", reset);
-  target.addEventListener("pagehide", lockAll);
+  target.addEventListener("pointerdown", input);
+  target.addEventListener("keydown", input);
+  target.addEventListener("pagehide", hide);
+  target.addEventListener("focus", checkDeadline);
+  target.addEventListener("visibilitychange", checkDeadline);
   return {
     restart: next => { if (stopped) return; period = next; reset(); },
+    systemLock: () => lock("system"),
     stop: () => {
       stopped = true;
       clearTimeout(timer);
-      target.removeEventListener("pointerdown", reset);
-      target.removeEventListener("keydown", reset);
-      target.removeEventListener("pagehide", lockAll);
+      target.removeEventListener("pointerdown", input);
+      target.removeEventListener("keydown", input);
+      target.removeEventListener("pagehide", hide);
+      target.removeEventListener("focus", checkDeadline);
+      target.removeEventListener("visibilitychange", checkDeadline);
       lockAll();
     },
   };

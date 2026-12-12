@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, Lock, Unlock } from "lucide-react";
 import { LockedProfileAvatar, OnboardingFrame } from "./ProfileScreens";
+import { lockCount } from "./keys";
 import { afterPaint } from "./afterPaint";
 import { pqErrorText } from "./pqKeys";
 import type { ProfileSummary } from "./storage";
@@ -49,8 +50,10 @@ export function ProfileUnlockScreen({
     setBusy(true);
     setError("");
     try {
+      const before = lockCount();
       await afterPaint();
-      await onUnlock(password);
+      if (lockCount() !== before) throw new Error("The profile locked. Try again.");
+      if (mounted.current) await onUnlock(password);
     } catch (reason) {
       if (mounted.current) {
         setError(pqErrorText(reason, "Could not unlock this profile."));

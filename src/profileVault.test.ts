@@ -147,6 +147,22 @@ describe("profileVault in Tauri desktop mode", () => {
     });
   });
 
+  test("a lock during native unlock invalidates its response and leaves no open session", async () => {
+    let finish!: () => void;
+    tauriMocks.invoke.mockImplementation(async command => {
+      if (command !== "profile_unlock") return;
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { profile: sampleProfile(), legacyPasswordWalletIds: [] };
+    });
+    const pending = unlockProfileVault("profile-1", "vault-password-123");
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await lockProfileVault();
+    finish();
+    await expect(pending).rejects.toMatchObject({ code: "VaultLocked" });
+    expect(isProfileVaultUnlocked()).toBe(false);
+    expect(tauriMocks.invoke.mock.calls.at(-1)?.[0]).toBe("profile_lock");
+  });
+
   test("createProfileVault and changeProfilePassword reject short passwords before crossing IPC", async () => {
     await expect(createProfileVault(sampleProfile(), "too-short")).rejects.toMatchObject({
       code: "InvalidPassword",

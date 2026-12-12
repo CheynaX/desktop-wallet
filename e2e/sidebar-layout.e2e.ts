@@ -5,7 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { bridgeSent, installBridge } from "./mockBridge";
-import { checkNode, completeProfilePassword, finishProfileAndTrack, openPage, openWalletAction, openWalletDetails, startProfile } from "./devnet";
+import { checkNode, completeProfilePassword, finishProfileAndTrack, openPage, openWalletAction, openWalletDetails, startProfile, TEST_PROFILE_PASSWORD } from "./devnet";
 
 const recording = (name: string) => JSON.parse(readFileSync(new URL(`../src/test/${name}.json`, import.meta.url), "utf8"));
 const heartwood = recording("heartwood-answers");
@@ -307,6 +307,42 @@ test.describe("the app shell on small windows", () => {
     await expect.poll(() => menuItems(page)).toEqual([...destinations, "Peers"]);
     await dev.click();
     await expect.poll(() => menuItems(page)).toEqual(destinations);
+  });
+
+  test("header Back, Alt+Left and Lock now work in wide and compact windows", async ({ page }) => {
+    await openWallet(page);
+    const header = page.locator(".topbar");
+    const back = header.getByRole("button", { name: "Back to previous page" });
+    const lock = header.getByRole("button", { name: "Lock now" });
+    await expect(back).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowLeft");
+    await page.getByRole("button", { name: "Show labels" }).click();
+    await page.getByRole("switch", { name: "Dev mode" }).click();
+    await openWalletAction(page, "Receive");
+    await openPage(page, "Contacts");
+    await back.click();
+    await expect(page.locator(".wallet-trail-identity strong")).toHaveText("Funded");
+    await expect(page.getByRole("heading", { name: "Receive", level: 1 })).toBeVisible();
+    for (const width of [1280, 1000, 801, 760, 540, 391]) {
+      await page.setViewportSize({ width, height: 560 });
+      for (const control of [back, header.locator(".connection-chip"), lock, header.locator(".theme-toggle"), header.locator(".account-pill")]) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+        await control.click({ trial: true });
+      }
+      await header.screenshot({ path: `${shots}/header-${width}.png` });
+    }
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(page.locator(".wallet-band-title h2")).toHaveText("Funded");
+    await back.click();
+    await expect(page.getByRole("heading", { name: "Wallets", level: 1 })).toBeVisible();
+    await lock.click();
+    await expect(page.getByRole("button", { name: "Unlock profile" })).toBeVisible();
+    await expect(back).toHaveCount(0);
+    await page.getByLabel(/^Profile password/).fill(TEST_PROFILE_PASSWORD);
+    await page.getByRole("button", { name: "Unlock profile" }).click();
+    await expect(page.getByRole("heading", { name: "Wallets", level: 1 })).toBeVisible();
+    await expect(back).toBeDisabled();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(page.getByRole("heading", { name: "Wallets", level: 1 })).toBeVisible();
   });
 
   test("the narrow-window menu opens from the header and closes after navigation", async ({ page }) => {
