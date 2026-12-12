@@ -27,13 +27,16 @@
 .panel-body { display: grid; gap: 12px; padding: 0 26px 24px; min-width: 0; }
 .panel-body p { margin: 0; }
 .vote-current { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.vote-current li { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.vote-current li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-size: 14px; }
 .vote-check { font-size: 13px; }
 .vote-flagged { margin: 8px 0; padding-left: 18px; color: var(--ir-color-warning, var(--text)); }
 
-/* The current vote: each name and share on one line, the validator's full address on its own line below. */
-.vote-current li { flex-wrap: wrap; row-gap: 2px; }
-.vote-current li > code { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+.vote-current details { margin-left: auto; min-width: 0; }
+.vote-current summary { cursor: pointer; color: var(--muted); }
+.vote-current summary:hover { color: var(--accent); }
+.vote-current details[open] { flex-basis: 100%; }
+.vote-current code { font-size: 12px; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.vote-current details > code { display: block; margin-top: 6px; line-height: 1.45; user-select: text; }
 
 /* Receive: the wallet, its address in groups, and a QR code of the bare address. */
 .receive-card { display: grid; gap: 14px; padding: 24px 26px 26px; justify-items: start; }

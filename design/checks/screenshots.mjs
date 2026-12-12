@@ -59,8 +59,10 @@ const transactions = [480, -120, 1500, 35, -245, 190, -80, 1430, 520, -150, 710,
     tx.metadata.sender = d.address;
     tx.metadata.type_name = i === 2 ? "VOTE" : "VALIDATOR_REGISTER";
     tx.metadata.body = i === 2 ? { votes: d.details.vote } : { name: "glacier" };
+    if (i === 3) tx.metadata.fee = "250010000000000000000";
     tx.operations = tx.operations.slice(0, 1);
     tx.operations[0].account.address = d.address;
+    tx.operations[0].amount.value = "-" + tx.metadata.fee;
   }
   t.finalized = true;
   return t;
@@ -128,7 +130,7 @@ try {
       await sidebar("Wallets").click();
       await page.locator("button.wallet-card").first().click();
       const detail = page.locator(".wallet-detail-shell");
-      if (["Account keys","Names","Locks","Swap","Burn","Validator profile"].includes(name)) await click("More wallet actions");
+      if (["Account keys","Locks","Swap","Burn","Validator profile"].includes(name)) await click("More wallet actions");
       if (name === "Vote") await detail.getByRole("button", {name:/^(Change Vote|Start voting)$/}).click();
       else if (name === "Wallet voting") await detail.getByRole("button",{name:"Voting", exact:true}).click();
       else if (name !== "Activity") await detail.getByRole("button",{name, exact:true}).click();

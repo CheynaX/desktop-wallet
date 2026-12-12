@@ -52,6 +52,18 @@ test("reads a funded account: its ROOT balance, nonce and details", async () => 
   expect(calls.at(-1)?.body["account_identifier"]).toEqual({ address: FUNDED_ADDRESS });
 });
 
+test("only a valid registered name for the requested address is shown, independently of validator status", async () => {
+  const account = async (details: object) => {
+    const reader = new HeartwoodReader(target, replay({ "/account/details": { ...RECORDED.details, ...details } }).post);
+    await reader.configuration();
+    return reader.account(FUNDED_ADDRESS);
+  };
+  expect(await account({ name: "alder" })).toMatchObject({ registeredName: "alder", validatorName: null });
+  expect(await account({ name: "pine", ever_validator: true })).toMatchObject({ registeredName: "pine", validatorName: "pine" });
+  expect((await account({ name: "alder", address: "another-account" })).registeredName).toBeUndefined();
+  expect((await account({ name: "invalid name" })).registeredName).toBeUndefined();
+});
+
 test("an account of another asset only counts ROOT, and an empty answer is a zero balance", async () => {
   const other = { ...RECORDED.balance, balances: [{ value: "5", currency: { symbol: "XYZ", decimals: 2, metadata: { asset_id: "11".repeat(32) } } }] };
   const reader = new HeartwoodReader(target, replay({ "/account/balance": other }).post);

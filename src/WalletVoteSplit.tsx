@@ -5,7 +5,7 @@ import { formatShare } from "./WalletPages";
 import "./wallet-vote-split.css";
 
 // The chart shows the reported basis points, including any small rounding differences.
-// Keep the full addresses in the directory and in the transaction review.
+// Full addresses are available in directory details and the expanded review.
 export function voteSlices(entries: readonly VoteEntry[]) {
   let offset = 0;
   return entries.map(({ validator, basisPoints }, index) => {

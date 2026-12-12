@@ -11,7 +11,7 @@ const alder = { ...first, name: "alder", attestation: undefined };
 const birch = { ...second, name: "birch" };
 const cedar = { ...first, name: "cedar", address: recorded.blocks.blocks[0].producer, ranking: { ...first.ranking, rank: 3 } };
 
-async function serveVote(page: Page) {
+async function serveVote(page: Page, current: { validator: string; basis_points: number }[] = []) {
   const vote = { minEntries: 1, maxEntries: 3, maxBasisPointsPerValidator: 10_000 };
   const responses: Record<string, unknown> = {
     "/network/list": recorded.list,
@@ -19,7 +19,7 @@ async function serveVote(page: Page) {
     "/network/status": recorded.status,
     "/indexer/status": recorded.indexerStatus,
     "/account/balance": recorded.balance,
-    "/account/details": recorded.details,
+    "/account/details": { ...recorded.details, vote: current },
     "/finality/validator": { enforced: true, seated: true, eligible: true, pending_change: null },
     "/search/transactions": recorded.history,
     "/search/blocks": recorded.blocks,
@@ -38,6 +38,47 @@ async function serveVote(page: Page) {
     return route.fulfill({ headers, status: Object.hasOwn(responses, path) ? 200 : 404, json: responses[path] ?? {} });
   });
 }
+
+test("short addresses expand on demand and the vote split stays in view while scrolling", async ({ page }) => {
+  await installBridge(page, { address: recorded.address, preview: { contacts: [] } });
+  await serveVote(page, [{ validator: "birch", basis_points: 10_000 }]);
+  await startProfile(page);
+  await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
+  await completeProfilePassword(page);
+  const wallet = await openWalletDetails(page);
+  await wallet.getByRole("button", { name: "Voting", exact: true }).click();
+  const nameSize = await wallet.getByText("birch", { exact: true }).evaluate(el => getComputedStyle(el).fontSize);
+  await wallet.getByRole("button", { name: "Open Validators" }).click();
+  const details = page.getByRole("button", { name: "Details for birch" });
+  const short = `${birch.address.slice(0, 10)}…${birch.address.slice(-6)}`;
+  await expect(details.locator("strong")).toHaveCSS("font-size", nameSize);
+  await expect(details.locator("code")).toHaveText(short);
+  await expect(details).toHaveAttribute("title", birch.address);
+  await details.click();
+  await expect(page.getByRole("dialog").getByText(birch.address)).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  await openWalletDetails(page);
+  await wallet.getByRole("button", { name: "Change Vote" }).click();
+  await page.setViewportSize({ width: 1000, height: 480 });
+  const summary = page.locator(".vt-summary");
+  await expect(details.locator("code")).toHaveText(short);
+  await expect(summary).toContainText("100.00%");
+  await page.getByRole("checkbox", { name: /^cedar/ }).check();
+  await page.getByText(/^Current vote ·/).click();
+  const current = page.getByRole("list", { name: "Vote allocation" });
+  await expect(current.getByText(birch.address)).toBeHidden();
+  await current.getByText(short).click();
+  await expect(current.getByText(birch.address)).toBeVisible();
+  const content = page.locator(".content");
+  const distance = await content.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; });
+  expect(distance).toBeGreaterThan(200);
+  await expect(summary).toBeInViewport({ ratio: 0.99 });
+  await expect(summary.locator(".vt-selection strong")).toHaveText("2");
+  await expect(summary).toContainText("50.00%");
+  const top = (el: Element) => el.getBoundingClientRect().top;
+  expect(Math.abs(await summary.evaluate(top) - await content.evaluate(top))).toBeLessThan(1);
+});
 
 test("vote flags missing attestations, preserves other picks and names a validator lost at submission", async ({ page }) => {
   await installBridge(page, {

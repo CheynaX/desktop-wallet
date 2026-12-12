@@ -242,7 +242,11 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .portfolio-copy h2 > .portfolio-number { min-width: 0; font: inherit; letter-spacing: inherit; color: inherit; }
 @supports (width: 1cqi) {
   .portfolio-copy { container-type: inline-size; }
-  .portfolio-copy h2 > .portfolio-number { font-size: min(1em, max(20px, calc((100cqi - 80px) / (var(--chars, 12) * .56)))); }
+  .portfolio-copy h2 > .portfolio-number {
+    /* Leave room for the gap and ticker, even at the full precision of a 128-bit balance. */
+    font-size: clamp(12px, calc((100cqi - 60px) / (var(--chars, 12) * .54)), 1em);
+    letter-spacing: -.045em;
+  }
 }
 .connection-note { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
 .connection-note > span { width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }

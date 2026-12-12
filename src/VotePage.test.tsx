@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "vitest";
 import { VotePage, voteGuidance } from "./VotePage";
 import { toPqError } from "./pqKeys";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
+import { addressFor } from "./test/addresses";
 import { testOperationScreen, transactionId } from "./test/operationScreen";
 
 afterEach(cleanup);
@@ -82,6 +83,7 @@ test("voting requires the network minimum and reviews the exact shares", async (
   fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /^alder/ }));
   expect(screen.getByRole("progressbar", { name: "Selected validators" }).getAttribute("aria-valuetext")).toBe("1 selected, minimum 2, maximum 3");
+  expect(screen.getByText("Draft share per validator").nextElementSibling?.textContent).toBe("100.00%");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
   fireEvent.click(screen.getByRole("checkbox", { name: /^balsam/ }));
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
@@ -234,10 +236,15 @@ test("selecting the page respects the relay maximum and exact remainder, and nev
 
 test("a view-only wallet can inspect a full address without offering selection or review", async () => {
   const { props, command } = testOperationScreen({});
-  props.operations.votingOptions.mockResolvedValue(options);
+  const address = addressFor("alder");
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators: [{ name: "alder", address }] });
   render(<VotePage {...props} canSign={false} signingPrompt={<p>Choose another wallet.</p>} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Details for alder" }));
-  expect(within(screen.getByRole("dialog")).getByText("address of alder")).toBeTruthy();
+  const details = await screen.findByRole("button", { name: "Details for alder" });
+  expect(details.title).toBe(address);
+  expect(within(details).getByText(`${address.slice(0, 10)}…${address.slice(-6)}`)).toBeTruthy();
+  expect(within(screen.getByRole("table")).queryByText(address)).toBeNull();
+  fireEvent.click(details);
+  expect(within(screen.getByRole("dialog")).getByText(address)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Select validator|Deselect validator/ })).toBeNull();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();

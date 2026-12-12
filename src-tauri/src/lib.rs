@@ -8482,6 +8482,15 @@ mod tests {
 
     #[test]
     fn v0_2_0_profile_round_trips_and_preserves_earlier_backups() {
+        check_profile_upgrade("0.2.0");
+    }
+
+    #[test]
+    fn v0_2_1_profile_round_trips_and_preserves_earlier_backups() {
+        check_profile_upgrade("0.2.1");
+    }
+
+    fn check_profile_upgrade(version: &str) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let index = dir.join(STATE_FILE_NAME);
@@ -8492,7 +8501,7 @@ mod tests {
         fs::rename(&index, &index_backup).unwrap();
         fs::rename(&path, &vault_backup).unwrap();
 
-        let source = Path::new("../src/test/fixtures/upgrade-0.2.0");
+        let source = Path::new("../src/test/fixtures").join(format!("upgrade-{version}"));
         let metadata = fs::read(source.join("app-state.json")).unwrap();
         let payload = fs::read(source.join("vault-payload.json")).unwrap();
         let original = seed_v3_files(dir, &metadata, &payload);

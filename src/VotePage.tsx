@@ -127,7 +127,7 @@ function VoteFlow(props: VotePageProps & {
     <button type="button" className="button button-primary" onClick={() => change([])}>{copy.voteTitle} <ArrowRight size={16} /></button>
   </>;
   const page = <div className="vt-page">
-    <dl className="validator-metrics">
+    <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
         <dd title={!wallet?.hideBalances && view && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
           {wallet?.hideBalances ? "••••" : wallet && view && !identity.validator
@@ -146,7 +146,9 @@ function VoteFlow(props: VotePageProps & {
           </span>}
         </dd>
       </div>
-      <div><dt>Weight per validator</dt><dd>{editing ? ready ? shareRange(vote.form.entries) : "—" : shareRange(identity.vote)}</dd></div>
+      <div><dt>{editing ? "Draft share per validator" : "Weight per validator"}</dt>
+        <dd>{shareRange(editing ? vote.form.entries : identity.vote)}</dd>
+      </div>
     </dl>
     {!allowed && (identity.validator ? <p>{copy.validatorCannotVote}</p>
       : <details className="vt-view-only"><summary>{safeText(props.walletName)} is view-only · Choose a signing wallet</summary>

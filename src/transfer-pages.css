@@ -77,7 +77,7 @@
   background: linear-gradient(110deg, var(--accent-soft), var(--surface-low));
   padding: 12px 15px;
 }
-.send-source .display-field > div { display: grid; gap: 2px; min-width: 0; }
+.send-source .display-field > div { display: grid; gap: 2px; min-width: 0; max-width: 100%; }
 .send-source .display-field strong { color: var(--text); font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
 .send-source .display-field > div > span { color: var(--muted); font-size: 12px; }
 .send-source .display-field small { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -96,6 +96,29 @@
 .send-review .button { margin-left: auto; }
 .send-to .segmented { max-width: 100%; }
 .send-to .segmented > button { white-space: normal; padding-inline: 11px; }
+.send-source select {
+  max-width: 100%;
+  padding: 7px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.send-amount-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.send-amount-label label { font-size: 14px; font-weight: 600; }
+.send-amount-label .text-link { min-height: 24px; font-size: 14px; }
+.send-details .contact-picker h4 { margin: 7px 8px 4px; color: var(--muted); font-size: 13px; }
+.send-details .contact-picker button { font-size: 14px; overflow-wrap: anywhere; }
+.send-details .contact-picker small { font-size: 11px; }
+.send-details .contact-picker button > span:last-child { min-width: 0; }
+.send-details .flow-recipient { align-items: start; }
+@container (max-width: 530px) {
+  .send-details .flow-recipient { grid-template-columns: minmax(0, 1fr); }
+}
+.send-result.flow-result { min-width: 0; overflow-wrap: anywhere; }
+.send-result > code { max-width: 100%; font: 400 13px/1.6 var(--mono); margin: 0 0 14px; user-select: text; }
+.send-result .flow-actions .button { max-width: 100%; white-space: normal; }
+
 .burn-warning {
   display: flex;
   align-items: center;
