@@ -149,7 +149,7 @@ test("send: a bad address, a bad amount and zero are refused before anything is 
   // The send form's own errors: scoped to its region, so the connection banner (also an alert) is never matched.
   const errors = page.getByRole("region", { name: "Send a transfer" }).getByRole("alert");
   await fillSend(page, "not-an-address", "1");
-  await page.getByRole("button", { name: "Review transaction" }).click();
+  await expect(page.getByRole("button", { name: "Review transaction" })).toBeDisabled();
   await expect(errors.filter({ hasText: "This is not an address of the connected network" })).toBeVisible();
   await fillSend(page, RECIPIENT, "0");
   await page.getByRole("button", { name: "Review transaction" }).click();

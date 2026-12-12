@@ -87,7 +87,23 @@ test("a wallet with a phrase is offered Send and Receive on a network of the cur
   fireEvent.click(await screen.findByRole("button", { name: /^Funded/ }));
   expect(await screen.findByRole("button", { name: "Send" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Receive" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Names" })).toBeTruthy();
+  expect(screen.queryByText("Registered name")).toBeNull();
   for (const name of ["Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
+});
+
+test("the wallet header distinguishes the registered name from the local label and hides it with the address", async () => {
+  await open({ "/account/details": { ...RECORDED.details, name: "everpine" } });
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Funded/ }));
+  expect(await screen.findByRole("heading", { name: "Funded", level: 2 })).toBeTruthy();
+  expect((await screen.findByText("Registered name")).textContent).toContain("everpine");
+  expect(screen.getByRole("button", { name: "More wallet actions" }).getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("button", { name: "Names" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
+  await vi.waitFor(() => expect(screen.queryByText("everpine")).toBeNull());
+  expect(screen.getByRole("button", { name: "Names" })).toBeTruthy();
 });
 
 test("a profile without a wallet can create, import, or track a wallet cleanly on Overview", async () => {

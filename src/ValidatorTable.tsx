@@ -1,4 +1,5 @@
 import { ValidatorBadge } from "./ValidatorBadge";
+import { shortAddress } from "./WalletPages";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Copy, ListFilter, Rows3, Rows4, Search } from "lucide-react";
 import { Amount } from "./amount";
@@ -236,9 +237,11 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${row.noAttestation ? " · No recent attestation" : ""}`} type="checkbox"
             checked={picked} disabled={full && !picked} onChange={() => toggle([row], picked)} /></td>}
           <td className="vt-rank">{info?.rank ?? "—"}</td>
-          <th scope="row" className="vt-name"><button type="button" aria-label={`Details for ${safeText(name)}`}
+          <th scope="row" className="vt-name"><button type="button" aria-label={`Details for ${safeText(name)}`} title={safeText(address)}
             onClick={event => { opener.current = event.currentTarget; setCopyMessage(""); setDetail(row); }}>
-            <ValidatorBadge address={address} /><strong>{safeText(name)}</strong><ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
+            <ValidatorBadge address={address} />
+            <span><strong>{safeText(name)}</strong><code>{safeText(shortAddress(address))}</code></span>
+            <ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
           </button></th>
           <td className="vt-status">{row.noAttestation
             ? <span className="vote-unconfirmed" title="No recent attestation. The network may refuse a vote for this validator.">No attestation</span>

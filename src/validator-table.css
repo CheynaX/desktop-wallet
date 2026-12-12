@@ -21,7 +21,7 @@
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-.vt-card.vt-compact { --vt-row-height: 40px; font-size: 13px; }
+.vt-card.vt-compact { --vt-row-height: 42px; }
 .vt-card button:not(.button) { font: inherit; color: inherit; background: none; border: none; padding: 0; }
 .vt-card button:not(.button):enabled:hover { color: var(--accent); }
 .vt-card button:focus-visible { outline-offset: -1px; }
@@ -80,7 +80,9 @@
 .vt-card .vt-rank { width: 9%; text-align: center; color: var(--muted); }
 .vt-card .vt-name { width: auto; }
 .vt-card tbody .vt-name button { display: flex; align-items: center; gap: 11px; text-align: left; color: var(--text); }
-.vt-card .vt-name strong { font-weight: 650; overflow-wrap: anywhere; min-width: 0; }
+.vt-card .vt-name button span { display: grid; gap: 2px; min-width: 0; }
+.vt-card .vt-name strong { font-weight: 600; overflow-wrap: anywhere; }
+.vt-card .vt-name code { color: var(--muted); font-size: 12px; letter-spacing: -.03em; }
 .vt-card .vt-name button::after { content: ""; position: absolute; inset: 0; }
 .vt-card .vt-chevron { position: absolute; right: 1.7%; color: var(--faint); }
 .vt-card .vt-view { width: 5%; }
@@ -135,7 +137,7 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
 .vt-view-only { margin-bottom: 12px; }
 .vt-view-only summary { cursor: pointer; font-size: 14px; color: var(--muted); }
 .vt-view-only[open] summary { margin-bottom: 10px; }
-.vt-current summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; }
+.vt-current > summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; }
 .vt-details.modal { max-width: 490px; }
 .vt-address { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 9px; background: var(--surface-high); border: 1px solid var(--line); }
 .vt-address code { overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
@@ -165,6 +167,9 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
   .vt-card span.vt-production { display: inline; }
   .vt-card td.vt-production, .vt-card th.vt-production { width: 110px; }
 }
+@container (max-width: 820px) {
+  .vt-card .vt-badge { display: none; }
+}
 @container (max-width: 760px) {
   .vt-card .vt-blocks { display: none; }
   .vt-card .vt-name button { gap: 6px; }
@@ -179,7 +184,7 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
   .vt-card th, .vt-card td { padding-inline: 4px; }
   .vt-card .vt-check { width: 33px; }
   .vt-card .vt-view { width: 25px; }
-  .vt-card .vt-badge, .vt-search kbd { display: none; }
+  .vt-search kbd { display: none; }
   .validator-metrics div { padding-inline: 9px; }
   .validator-metrics dd { font-size: 17px; }
   .vt-tabs, .vt-search-tools { gap: 7px; }
@@ -196,6 +201,18 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
   .vt-footer nav { gap: 0; flex-wrap: wrap; }
 }
 
+/* Keep the selection above the scrolling rows, including their checkboxes. */
+.vt-summary {
+  position: sticky;
+  top: calc(-1 * var(--trail-padding, 0px));
+  z-index: 2;
+  padding-block: 10px;
+  margin-bottom: 12px;
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.content[data-page="vote"]:has(.vt-summary) { scroll-padding-top: 84px; }
 .vt-selection { display: flex; align-items: center; gap: 12px; }
 .vt-meter { position: relative; width: clamp(66px, 9cqi, 118px); display: flex; align-items: center; }
 .vt-meter progress {

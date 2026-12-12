@@ -15,7 +15,7 @@ const shots = process.env.E2E_SHOTS ?? "test-results/layout";
 mkdirSync(shots, { recursive: true });
 
 /** The recorded answers for the node's routes, with the account of `listed` a registered validator. */
-async function serveRecorded(page: Page, vote: { validator: string; basis_points: number }[] = []) {
+async function serveRecorded(page: Page, vote: { validator: string; basis_points: number }[] = [], overrides: Record<string, unknown> = {}) {
   const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
   const table: Record<string, (body: Record<string, any>) => unknown> = {
     "/network/list": () => heartwood.list,
@@ -34,9 +34,10 @@ async function serveRecorded(page: Page, vote: { validator: string; basis_points
   await page.route(url => /\/api\//.test(url.pathname) && url.port !== new URL(page.url() || "http://127.0.0.1").port, async route => {
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    const answer = table[new URL(request.url()).pathname.replace(/^.*\/api/, "")];
+    const path = new URL(request.url()).pathname.replace(/^.*\/api/, "");
+    const answer = table[path];
     if (!answer) return route.fulfill({ status: 404, headers: cors, body: "{}" });
-    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(answer(request.postDataJSON() ?? {})) });
+    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(overrides[path] ?? answer(request.postDataJSON() ?? {})) });
   });
 }
 
@@ -164,6 +165,54 @@ test.describe("the app shell on small windows", () => {
       expect(after.nav.top, "the list did not move").toBe(before.nav.top);
       expect(await page.locator(".sidebar").boundingBox().then(box => box!.y), "the sidebar stayed in place").toBeGreaterThanOrEqual(0);
       await page.screenshot({ path: `${shots}/${name}-4-page-scrolled.png` });
+    });
+  }
+
+  for (const [units, amount] of [
+    ["198765432000000000000", "198.765432"],
+    ["99999999987654321012345678", "99,999,999.987654321012345678"],
+    [String((1n << 128n) - 1n), "340,282,366,920,938,463,463.374607431768211455"],
+  ]) {
+    test(`a narrow window fits ${amount} tROOT and shows the wallet's public name and Names action`, async ({ page }) => {
+      await page.setViewportSize({ width: 1000, height: 560 });
+      await installBridge(page, { address: heartwood.address, preview: { contacts: [] } });
+      const chain_id = 17668;
+      await serveRecorded(page, [], {
+        "/network/configuration": { ...heartwood.configuration, chain_id, network: "testnet" },
+        "/network/status": { ...heartwood.status, metadata: { ...heartwood.status.metadata, chain_id } },
+        "/indexer/status": { ...heartwood.indexerStatus, chain_id },
+        "/account/balance": { ...heartwood.balance, balances: [{ ...heartwood.balance.balances[0], value: units }] },
+        "/account/details": { ...heartwood.details, name: "everpine" },
+      });
+      await startProfile(page);
+      await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
+      await completeProfilePassword(page);
+      const balance = page.locator(".portfolio-copy h2");
+      await expect(balance).toHaveText(`${amount} tROOT`);
+      await page.evaluate(() => document.fonts.ready);
+      for (const width of [1000, 760, 540, 391]) {
+        await page.setViewportSize({ width, height: 560 });
+        const fits = await balance.evaluate(heading => {
+          const number = heading.querySelector(".portfolio-number")!;
+          const text = document.createRange();
+          text.selectNodeContents(number);
+          const ticker = number.nextElementSibling!.getBoundingClientRect();
+          return text.getClientRects().length === 1 && text.getBoundingClientRect().right <= ticker.left &&
+            ticker.right <= heading.getBoundingClientRect().right + 1;
+        });
+        expect(fits, `the whole number and ticker fit on one line at ${width}px`).toBe(true);
+      }
+      await page.setViewportSize({ width: 1000, height: 560 });
+      await page.screenshot({ path: `${shots}/balance-${units}.png` });
+      const wallet = await openWalletDetails(page);
+      await expect(wallet.locator(".wallet-band-name")).toHaveText("Registered name everpine");
+      await expect(wallet.getByRole("button", { name: "More wallet actions" })).toHaveAttribute("aria-expanded", "false");
+      const names = wallet.getByRole("button", { name: "Names" });
+      await expect(names).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: `${shots}/registered-name-${units}.png` });
+      await names.click();
+      await expect(page.getByRole("group", { name: "Registered name" })).toContainText("everpine");
+      expect(await bridgeSent(page)).toEqual([]);
     });
   }
 

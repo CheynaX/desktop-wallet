@@ -270,6 +270,8 @@
 .wallet-band-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .wallet-band-title span { padding: 3px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
 .wallet-detail-band-main .wallet-band-title h2 { font-size: 22px; overflow-wrap: anywhere; }
+.wallet-band-name { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 3px 0 5px; color: var(--muted); font-size: 13px; }
+.wallet-band-name strong { color: var(--accent); font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
 .wallet-band-balance { margin-top: 12px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .wallet-band-balance small { color: var(--muted); font-size: 13px; }
 .wallet-band-balance strong { font-size: 21px; font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
@@ -324,7 +326,7 @@
   .wallet-detail-primary .wallet-tab-content { padding-inline: 7px; }
 }
 
-/* Keep the share beside its name and leave an entire line for the complete address. */
+/* Keep the share beside its name and leave room to expand the address. */
 .vt-current .panel-head, .wallet-vote .panel-head {
   display: flex; flex-wrap: wrap; gap: 10px; padding: 20px 22px; justify-content: flex-start;
 }
@@ -344,9 +346,8 @@ ul.vote-current li {
 }
 .wallet-vote .vote-current li { background: var(--surface); }
 ul.vote-current li .vt-badge { height: 26px; width: 26px; }
-ul.vote-current li > strong { font-weight: 600; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+ul.vote-current li > strong { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 ul.vote-current li > span {
   background: var(--accent-soft); color: var(--accent); padding: 3px 8px; border-radius: 6px;
-  font-size: 13px; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums;
+  font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums;
 }
-ul.vote-current li > code { font-size: 12px; letter-spacing: -.03em; line-height: 1.45; user-select: text; }

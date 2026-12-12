@@ -359,7 +359,7 @@
 .wallet-trail-identity code {font-size:12px}
 .wallet-trail .network-banner {margin:0}
 .wallet-trail .network-note-info {font-size:12px}
-.app-shell .content:has(.wallet-trail) {padding-top:clamp(15px,2.3vh,28px)}
+.app-shell .content:has(.wallet-trail) {--trail-padding:clamp(15px,2.3vh,28px); padding-top:var(--trail-padding)}
 .content:has(.wallet-trail) .page-frame {max-width:1560px; margin-inline:auto}
 .content:is([data-page="names"],[data-page="locks"],[data-page="swap"],[data-page="receive"],[data-page="burn"],[data-page="send"],[data-page="keys"],[data-page="validatorProfile"]):has(.wallet-trail) .page-frame {max-width:1200px}
 @media (max-height:740px) { .wallet-trail {margin-bottom:12px} }

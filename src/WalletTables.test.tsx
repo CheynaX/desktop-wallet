@@ -50,12 +50,13 @@ test("both full and compact activity show distinct transfer arrows and retain th
   }
 });
 
-test("outgoing votes and validator registrations keep their own icons across API and SDK records", async () => {
+test("validator registrations show the exact fee paid, while votes keep their own icon and no amount", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();
   const data = await loadWalletData(net, [{ id: "me", name: "Watched", address }]);
   const page = await net.history.forAccount(address);
-  const outgoing = { ...page.items[0], direction: "sent" as const, sender: address };
+  const fee = 250n * 10n ** BigInt(net.token.decimals) + 1n;
+  const outgoing = { ...page.items[0], direction: "sent" as const, sender: address, fee };
   const items: (TxRecord & { typeName?: string })[] = [
     { ...outgoing, id: "a".repeat(64), details: { kind: "other", typeGroup: 0, typeId: 0 }, typeName: "VALIDATOR_REGISTER" },
     { ...outgoing, id: "b".repeat(64), details: { kind: "other", typeGroup: 0, typeId: 0 }, typeName: "VOTE" },
@@ -63,11 +64,21 @@ test("outgoing votes and validator registrations keep their own icons across API
     { ...outgoing, id: "d".repeat(64), details: { kind: "vote", entries: [] } },
   ];
   vi.spyOn(net.history, "forAccount").mockResolvedValue({ ...page, items });
-  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="me" onSelectWallet={vi.fn()} />);
+  const props = { net, data, selectedWalletId: "me", onSelectWallet: vi.fn() };
+  const { container, rerender } = render(<WalletActivity {...props} />);
   await screen.findAllByText("Validator registered");
   expect(container.querySelectorAll('[data-tone="validator"] .lucide-badge-check')).toHaveLength(2);
   expect(container.querySelectorAll('[data-tone="vote"] .lucide-vote')).toHaveLength(2);
   expect(container.querySelector('[data-tone="sent"]')).toBeNull();
+  const amounts = () => Array.from(container.querySelectorAll("summary .tx-amount"), element => element.textContent);
+  for (const compact of [false, true]) {
+    rerender(<WalletActivity {...props} compact={compact} />);
+    expect(amounts()).toEqual([formatAmount(net, fee), formatAmount(net, fee)]);
+    expect(screen.getAllByText("Registration and network fee")).toHaveLength(2);
+    rerender(<WalletActivity {...props} compact={compact} hideBalances />);
+    expect(amounts()).toEqual(["••••", "••••"]);
+    expect(container.textContent).not.toContain(formatAmount(net, fee));
+  }
 });
 
 test("the embedded activity toolbar filters pending entries without repeating the wallet balance", async () => {
