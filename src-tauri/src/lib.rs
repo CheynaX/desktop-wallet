@@ -15,10 +15,9 @@
 //! read-only probes the network picker uses before a profile exists. The client takes no proxy and
 //! follows no redirect.
 //!
-//! `open_public_page` opens one of three fixed public pages in the system browser. The page names
-//! which one (`terms`, `privacy` or `test-root`), never an address: the https addresses are held
-//! here, the opener crate is called with nothing else, and no opener plugin is registered or
-//! granted to the page.
+//! `open_public_page` opens fixed HTTPS pages in the system browser. The webview sends only a
+//! page name. Rust resolves it to a fixed address and passes that address to the opener crate.
+//! No opener plugin is registered or granted to the page.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
@@ -37,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
+const UPGRADE_INDEX_BACKUP: &str = "pre-0.2.0.json";
+const UPGRADE_VAULT_BACKUP: &str = "irvault.pre-0.2.0";
 const VAULT_DIR_NAME: &str = "vaults";
 const MAX_STATE_BYTES: u64 = 1_048_576;
 const MAX_VAULT_BYTES: u64 = 2 * 1024 * 1024;
@@ -151,6 +152,13 @@ struct WalletReference {
     id: String,
     name: String,
     kind: WalletKind,
+    /// A preset or two-character mark for a signing or tracked wallet. Omit for initials.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    icon: Option<String>,
     address: String,
     created_at: String,
     /// `Phrase` wallets: the address index within the phrase, at account 0.
@@ -182,6 +190,13 @@ struct WalletReference {
 struct Contact {
     id: String,
     name: String,
+    /// Bundled avatar, icon preset or two-character mark. Omit for initials.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    icon: Option<String>,
     address: String,
     note: String,
 }
@@ -191,6 +206,13 @@ struct Contact {
 struct UserProfile {
     id: String,
     name: String,
+    /// Preserve badges saved by earlier previews. The greeting now uses avatar_id.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    badge: Option<String>,
     #[serde(default)]
     avatar_id: Option<String>,
     #[serde(default = "default_background")]
@@ -201,6 +223,12 @@ struct UserProfile {
     network: NetworkSetting,
     currency: Currency,
     hide_balances: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hide_name: Option<bool>,
     selected_wallet_id: Option<String>,
     wallets: Vec<WalletReference>,
     contacts: Vec<Contact>,
@@ -237,6 +265,43 @@ fn validate_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// Wallets, contacts and legacy profile badges share these presets and short ASCII marks.
+const BADGE_PRESETS: [&str; 24] = [
+    "mountain",
+    "snowflake",
+    "tree-pine",
+    "waves",
+    "flame",
+    "sun",
+    "moon",
+    "star",
+    "orbit",
+    "rocket",
+    "gem",
+    "crown",
+    "shield",
+    "key",
+    "lock",
+    "vault",
+    "wallet",
+    "coins",
+    "piggy-bank",
+    "landmark",
+    "briefcase",
+    "house",
+    "heart",
+    "zap",
+];
+
+fn validate_badge(value: &str) -> bool {
+    if value.len() == 2 {
+        return value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
+    }
+    BADGE_PRESETS.contains(&value)
+}
+
 fn validate_avatar_id(id: &str) -> bool {
     let Some(number) = id.strip_prefix("avatar-") else {
         return false;
@@ -256,6 +321,14 @@ fn validate_background_id(id: &str) -> bool {
     matches!(
         id,
         "roots"
+            | "alpine"
+            | "daybreak"
+            | "borealis"
+            | "cedar"
+            | "fjord"
+            | "ember"
+            | "tide"
+            | "larch"
             | "glacier"
             | "contours"
             | "stars"
@@ -456,6 +529,10 @@ fn validate_references(
         if !validate_text(&wallet.name, 80, false, false)
             || !validate_text(&wallet.created_at, 64, false, false)
             || wallet
+                .icon
+                .as_deref()
+                .is_some_and(|icon| !validate_badge(icon))
+            || wallet
                 .alerts
                 .as_ref()
                 .is_some_and(|rule| !validate_alert_rule(rule))
@@ -507,6 +584,10 @@ fn validate_references(
             return Err("A contact has an invalid or duplicate ID.".into());
         }
         if !validate_text(&contact.name, 80, false, false)
+            || contact
+                .icon
+                .as_deref()
+                .is_some_and(|icon| !validate_avatar_id(icon) && !validate_badge(icon))
             || !validate_address(&contact.address)
             || !validate_text(&contact.note, 1_000, true, true)
         {
@@ -525,6 +606,10 @@ fn validate_user_profile(profile: &UserProfile) -> Result<(), String> {
     }
     if !validate_text(&profile.name, 80, false, false)
         || !validate_text(&profile.created_at, 64, false, false)
+        || profile
+            .badge
+            .as_deref()
+            .is_some_and(|badge| !validate_badge(badge))
         || profile
             .avatar_id
             .as_deref()
@@ -708,6 +793,14 @@ trait PinConfirm {
     fn confirm(&self, changes: &[PinChange]) -> bool;
 }
 
+fn pin_profile_label(profile: &UserProfile) -> String {
+    if profile.hide_name == Some(true) {
+        "Hidden profile".into()
+    } else {
+        profile.name.clone()
+    }
+}
+
 fn pin_of(profile: &UserProfile) -> Pin {
     Pin {
         chain_id: profile.network.chain_id.clone(),
@@ -738,7 +831,7 @@ fn pin_changes(stored: &AppState, incoming: &AppState) -> Vec<PinChange> {
         if part_changed(&old.chain_id, &new.chain_id) || part_changed(&old.nethash, &new.nethash) {
             changes.push(PinChange {
                 profile_id: profile.id.clone(),
-                profile_name: profile.name.clone(),
+                profile_name: pin_profile_label(profile),
                 old_node: node_of(before),
                 new_node: node_of(profile),
                 old,
@@ -891,7 +984,46 @@ fn pending_pin_changes(path: &Path, incoming: &AppState) -> Result<Vec<PinChange
     }
 }
 
+/// Save the original bytes before replacing a file. A fresh install has no source to copy.
+fn copy_before_upgrade_write(source: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+
+    match fs::symlink_metadata(backup) {
+        Ok(metadata) if metadata.is_file() => return Ok(()),
+        Ok(_) => {
+            return Err(std::io::Error::other(
+                "The backup path is not a regular file.",
+            ))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let mut original = match File::open(source) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let dir = backup
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing backup directory."))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::copy(&mut original, &mut temp)?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(backup) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
+}
+
+fn backup_wallet_index(path: &Path) -> Result<(), String> {
+    copy_before_upgrade_write(path, &path.with_extension(UPGRADE_INDEX_BACKUP))
+        .map_err(|error| format!("Could not back up wallet metadata: {}", io_reason(&error)))
+}
+
 fn write_state_file(path: &Path, serialized: &[u8]) -> Result<(), String> {
+    backup_wallet_index(path)?;
     let dir = path
         .parent()
         .ok_or("Could not find local app data directory.")?;
@@ -1613,6 +1745,9 @@ enum PublicPage {
     Privacy,
     TestRoot,
     Downloads,
+    ValidatorGuide,
+    ValidatorSetup,
+    ValidatorFirstBlock,
 }
 
 /// Where a holder reads how to get test ROOT. Held: the way to obtain it is not decided, so the
@@ -1628,6 +1763,13 @@ impl PublicPage {
             PublicPage::Privacy => Some("https://iceroot.com/privacy"),
             PublicPage::TestRoot => TEST_ROOT_ADDRESS,
             PublicPage::Downloads => Some("https://iceroot.com/downloads"),
+            PublicPage::ValidatorGuide => {
+                Some("https://docs.iceroot.com/network/validators/#register-and-run-a-validator")
+            }
+            PublicPage::ValidatorSetup => {
+                Some("https://docs.iceroot.com/network/validators/#go-online")
+            }
+            PublicPage::ValidatorFirstBlock => Some("https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
         }
     }
 }
@@ -1866,6 +2008,12 @@ async fn node_request(
 struct ProfileIndexEntry {
     id: String,
     name: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hide_name: Option<bool>,
     #[serde(default)]
     avatar_id: Option<String>,
     #[serde(default = "default_background")]
@@ -1905,6 +2053,8 @@ impl Default for AppIndexV3 {
 struct ProfileSummary {
     id: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_name: Option<bool>,
     avatar_id: Option<String>,
     background_id: Option<String>,
     background_motion: bool,
@@ -2212,6 +2362,7 @@ fn index_entry_from_profile(profile: &UserProfile) -> ProfileIndexEntry {
     ProfileIndexEntry {
         id: profile.id.clone(),
         name: profile.name.clone(),
+        hide_name: profile.hide_name,
         avatar_id: profile.avatar_id.clone(),
         background_id: profile.background_id.clone(),
         background_motion: profile.background_motion,
@@ -2356,6 +2507,7 @@ fn index_response(index: &AppIndexV3) -> ProfileIndexResponse {
         .map(|entry| ProfileSummary {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            hide_name: entry.hide_name,
             avatar_id: entry.avatar_id.clone(),
             background_id: entry.background_id.clone(),
             background_motion: entry.background_motion,
@@ -2368,6 +2520,7 @@ fn index_response(index: &AppIndexV3) -> ProfileIndexResponse {
         profiles.push(ProfileSummary {
             id: legacy.id.clone(),
             name: legacy.name.clone(),
+            hide_name: legacy.hide_name,
             avatar_id: legacy.avatar_id.clone(),
             background_id: legacy.background_id.clone(),
             background_motion: legacy.background_motion,
@@ -2401,6 +2554,16 @@ fn write_vault_file(data_dir: &Path, profile_id: &str, envelope: &[u8]) -> Resul
         return Err(VaultError::invalid_argument("Profile vault is too large."));
     }
     let path = vault_file_path(data_dir, profile_id)?;
+    // Snapshot the index even when this save changes only data inside an existing vault.
+    backup_wallet_index(&data_dir.join(STATE_FILE_NAME)).map_err(VaultError::io_error)?;
+    copy_before_upgrade_write(&path, &path.with_extension(UPGRADE_VAULT_BACKUP)).map_err(
+        |error| {
+            VaultError::io_error(format!(
+                "Could not back up the profile vault: {}",
+                io_reason(&error)
+            ))
+        },
+    )?;
     let dir = path
         .parent()
         .ok_or_else(|| VaultError::io_error("Could not find the vault directory."))?;
@@ -2884,7 +3047,7 @@ fn profile_save_in(
         if part_changed(&old.chain_id, &new.chain_id) || part_changed(&old.nethash, &new.nethash) {
             changes.push(PinChange {
                 profile_id: profile.id.clone(),
-                profile_name: profile.name.clone(),
+                profile_name: pin_profile_label(&profile),
                 old_node: Node {
                     relay: unlocked.saved_network.relay.clone(),
                     indexer: unlocked.saved_network.indexer.clone(),
@@ -3459,6 +3622,9 @@ fn profile_remove_in(
     }
     write_index_file(&state_file, &index)?;
     let _ = delete_vault_file(data_dir, profile_id);
+    if let Ok(path) = vault_file_path(data_dir, profile_id) {
+        let _ = fs::remove_file(path.with_extension(UPGRADE_VAULT_BACKUP));
+    }
     let _ = delete_profile_keystores(ks_root, profile_id);
 
     let mut session = lock_vault_session(vault);
@@ -3511,6 +3677,8 @@ fn profile_reset_all_in(
     }
 
     let _guard = persistence_guard(lock)?;
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    backup_wallet_index(&state_file).map_err(VaultError::io_error)?;
     {
         let mut session = lock_vault_session(vault);
         session.lock_now();
@@ -3519,7 +3687,7 @@ fn profile_reset_all_in(
     let _ = delete_all_keystores(ks_root);
     let _ = removed(fs::remove_dir_all(vault_dir(data_dir)));
     let empty = AppIndexV3::default();
-    write_index_file(&data_dir.join(STATE_FILE_NAME), &empty)?;
+    write_index_file(&state_file, &empty)?;
     Ok(index_response(&empty))
 }
 
@@ -4634,6 +4802,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     /// The relay of the networks these tests save.
     const RELAY: &str = "http://127.0.0.1:27669/api";
@@ -4685,6 +4854,7 @@ mod tests {
             public_key: Some(format!("02{}", "ab".repeat(32))),
             first_address: None,
             selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
+            icon: None,
             alerts: None,
         }
     }
@@ -4693,6 +4863,7 @@ mod tests {
         UserProfile {
             id: id.into(),
             name: "Operator".into(),
+            badge: None,
             avatar_id: None,
             background_id: default_background(),
             background_motion: false,
@@ -4700,6 +4871,7 @@ mod tests {
             network: node_network(None),
             currency: Currency::Usd,
             hide_balances: false,
+            hide_name: None,
             selected_wallet_id: None,
             wallets: Vec::new(),
             contacts: Vec::new(),
@@ -5095,11 +5267,185 @@ mod tests {
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
         assert_eq!(profile.wallets[0].address, "tice1reference");
         assert_eq!(profile.contacts[0].note, "Keep me");
+        assert_eq!(profile.contacts[0].icon, None);
         assert_eq!(fs::read_to_string(file.path()).unwrap(), old);
         let canonical = serde_json::to_value(state).expect("encode canonical state");
+        assert!(canonical["userProfiles"][0].get("badge").is_none());
+        assert!(canonical["userProfiles"][0].get("hideName").is_none());
+        assert!(canonical["userProfiles"][0]["wallets"][0]
+            .get("icon")
+            .is_none());
+        assert!(canonical["userProfiles"][0]["contacts"][0]
+            .get("icon")
+            .is_none());
         assert!(canonical["userProfiles"][0]["avatarId"].is_null());
         assert_eq!(canonical["userProfiles"][0]["backgroundId"], "roots");
         assert_eq!(canonical["userProfiles"][0]["backgroundMotion"], false);
+    }
+
+    fn profile_with_wallets(id: &str) -> UserProfile {
+        let mut profile = user_profile(id);
+        profile.wallets.push(phrase_wallet("w1"));
+        profile.wallets.push(WalletReference {
+            name: "Tracked".into(),
+            kind: WalletKind::Watch,
+            address: "tice1tracked".into(),
+            index: None,
+            public_key: None,
+            selection: None,
+            ..phrase_wallet("w2")
+        });
+        profile
+    }
+
+    #[test]
+    fn profile_badges_and_wallet_icons_round_trip_for_both_wallet_kinds() {
+        for mark in BADGE_PRESETS.into_iter().chain(["AZ", "00", "A9", "8B"]) {
+            let mut profile = profile_with_wallets("p1");
+            profile.badge = Some(mark.into());
+            for wallet in &mut profile.wallets {
+                wallet.icon = Some(mark.into());
+            }
+            let state = AppState {
+                user_profiles: vec![profile],
+                ..AppState::default()
+            };
+            let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+            let profile = &loaded.user_profiles[0];
+            assert_eq!(profile.badge.as_deref(), Some(mark));
+            for wallet in &profile.wallets {
+                assert_eq!(wallet.icon.as_deref(), Some(mark));
+            }
+        }
+    }
+
+    fn private_contact(icon: &str) -> Contact {
+        Contact {
+            id: "c1".into(),
+            name: "Private Contact".into(),
+            icon: Some(icon.into()),
+            address: "tice1privatecontactaddress".into(),
+            note: "secret note".into(),
+        }
+    }
+
+    #[test]
+    fn contact_icons_round_trip_for_avatars_presets_and_marks() {
+        let mut profile = user_profile("p1");
+        profile.contacts.push(private_contact("avatar-01"));
+        let mut state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        for icon in (1..=24).map(|n| format!("avatar-{n:02}")).chain(
+            BADGE_PRESETS
+                .into_iter()
+                .chain(["AZ", "00", "A9", "8B"])
+                .map(String::from),
+        ) {
+            state.user_profiles[0].contacts[0].icon = Some(icon.clone());
+            let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+            assert_eq!(loaded.user_profiles[0].contacts[0].icon, Some(icon));
+        }
+    }
+
+    #[test]
+    fn invalid_marks_are_refused_on_profiles_contacts_and_both_wallet_kinds() {
+        let mut profile = profile_with_wallets("p1");
+        profile.contacts.push(private_contact("avatar-24"));
+        let state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        let invalid = serde_json::json!([
+            null,
+            12,
+            false,
+            {},
+            [],
+            "",
+            "A",
+            "ABC",
+            "ab",
+            "aB",
+            "X!",
+            "A ",
+            "A\n",
+            "é",
+            "Ａ1",
+            "SUN",
+            "Sun",
+            "piggy_bank",
+            "avatar-00",
+            "avatar-25",
+            "avatar-1",
+            "avatar-01.png",
+            "../avatar-01",
+            "unknown",
+            "../sun"
+        ]);
+        for mark in invalid.as_array().unwrap() {
+            for (json_path, field) in [
+                ("/userProfiles/0", "badge"),
+                ("/userProfiles/0/contacts/0", "icon"),
+                ("/userProfiles/0/wallets/0", "icon"),
+                ("/userProfiles/0/wallets/1", "icon"),
+            ] {
+                let mut bad = json.clone();
+                bad.pointer_mut(json_path).unwrap()[field] = mark.clone();
+                assert!(
+                    decode_state(&serde_json::to_vec(&bad).unwrap()).is_err(),
+                    "{json_path}/{field}: {mark}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hide_name_round_trips_independently_of_balances_in_profiles_and_chooser() {
+        for hidden in [None, Some(false), Some(true)] {
+            let mut profile = user_profile("p1");
+            profile.hide_name = hidden;
+            profile.hide_balances = hidden != Some(true);
+            let legacy = AppState {
+                user_profiles: vec![profile.clone()],
+                ..AppState::default()
+            };
+            let index = AppIndexV3 {
+                profiles: vec![index_entry_from_profile(&profile)],
+                ..AppIndexV3::default()
+            };
+            for (state, key) in [
+                (serde_json::to_value(legacy).unwrap(), "userProfiles"),
+                (serde_json::to_value(index).unwrap(), "profiles"),
+            ] {
+                let loaded = decode_index(&serde_json::to_vec(&state).unwrap()).unwrap();
+                if key == "userProfiles" {
+                    assert_eq!(
+                        loaded.legacy_profiles[0].hide_balances,
+                        profile.hide_balances
+                    );
+                }
+                let summary = serde_json::to_value(index_response(&loaded)).unwrap();
+                assert_eq!(summary["profiles"][0]["name"], profile.name);
+                for value in [&state[key][0], &summary["profiles"][0]] {
+                    assert_eq!(
+                        value.get("hideName").cloned(),
+                        hidden.map(serde_json::Value::Bool)
+                    );
+                }
+                for invalid in [
+                    serde_json::json!(null),
+                    serde_json::json!(1),
+                    serde_json::json!("true"),
+                ] {
+                    let mut bad = state.clone();
+                    bad[key][0]["hideName"] = invalid;
+                    assert!(decode_index(&serde_json::to_vec(&bad).unwrap()).is_err());
+                }
+            }
+        }
     }
 
     #[test]
@@ -5139,7 +5485,8 @@ mod tests {
         for index in 1..=24 {
             for background in [
                 "roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall",
-                "frost", "tides", "orbit", "halo",
+                "frost", "tides", "orbit", "halo", "alpine", "daybreak", "borealis", "cedar",
+                "fjord", "ember", "tide", "larch",
             ] {
                 let mut profile = user_profile("p1");
                 profile.avatar_id = Some(format!("avatar-{index:02}"));
@@ -6325,6 +6672,7 @@ mod tests {
         UserProfile {
             id: id.into(),
             name: name.into(),
+            badge: None,
             avatar_id: None,
             background_id: default_background(),
             background_motion: false,
@@ -6338,6 +6686,7 @@ mod tests {
             },
             currency: Currency::Usd,
             hide_balances: false,
+            hide_name: None,
             selected_wallet_id: None,
             wallets: Vec::new(),
             contacts: Vec::new(),
@@ -6660,6 +7009,15 @@ mod tests {
         for (page, address) in [
             (PublicPage::Terms, "https://iceroot.com/terms"),
             (PublicPage::Privacy, "https://iceroot.com/privacy"),
+            (
+                PublicPage::ValidatorGuide,
+                "https://docs.iceroot.com/network/validators/#register-and-run-a-validator",
+            ),
+            (
+                PublicPage::ValidatorSetup,
+                "https://docs.iceroot.com/network/validators/#go-online",
+            ),
+            (PublicPage::ValidatorFirstBlock, "https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
         ] {
             open_page_with(page, |got| {
                 opened.push(got.to_string());
@@ -6668,7 +7026,7 @@ mod tests {
             .expect("opened");
             assert_eq!(opened.last().map(String::as_str), Some(address));
         }
-        assert_eq!(opened.len(), 2);
+        assert_eq!(opened.len(), 5);
     }
 
     #[test]
@@ -6718,7 +7076,15 @@ mod tests {
 
     #[test]
     fn the_page_can_name_a_page_but_never_an_address() {
-        for name in ["terms", "privacy", "test-root", "downloads"] {
+        for name in [
+            "terms",
+            "privacy",
+            "test-root",
+            "downloads",
+            "validator-guide",
+            "validator-setup",
+            "validator-first-block",
+        ] {
             assert!(serde_json::from_value::<PublicPage>(serde_json::json!(name)).is_ok());
         }
         assert_eq!(
@@ -6727,6 +7093,8 @@ mod tests {
         );
         for other in [
             "https://iceroot.com/terms",
+            "https://docs.iceroot.com/network/validators/#register-and-run-a-validator",
+            "validator-guide#go-online",
             "https://example.com/",
             "file:///etc/passwd",
             "javascript:alert(1)",
@@ -6977,8 +7345,13 @@ mod tests {
         let lock = PersistenceLock(Arc::new(Mutex::new(())));
         let vault = Arc::new(Mutex::new(VaultSession::default()));
 
-        let mut profile = user_profile("prof-1");
+        let mut profile = profile_with_wallets("prof-1");
         profile.name = "Alice".into();
+        profile.hide_name = Some(true);
+        profile.avatar_id = Some("avatar-03".into());
+        profile.badge = Some("A7".into());
+        profile.wallets[0].icon = Some("tree-pine".into());
+        profile.wallets[1].icon = Some("9B".into());
         profile.network = NetworkSetting {
             kind: "custom".into(),
             relay: "http://192.168.10.42:27669/api".into(),
@@ -6986,12 +7359,7 @@ mod tests {
             nethash: Some("ab".repeat(32)),
             chain_id: Some("27668".into()),
         };
-        profile.contacts.push(Contact {
-            id: "c1".into(),
-            name: "Private Contact".into(),
-            address: "tice1privatecontactaddress".into(),
-            note: "secret note".into(),
-        });
+        profile.contacts.push(private_contact("avatar-24"));
 
         let created = profile_create_in(
             &data_dir,
@@ -7007,9 +7375,16 @@ mod tests {
         // Verify app-state.json contains ONLY non-sensitive chooser fields.
         let index_text = fs::read_to_string(data_dir.join(STATE_FILE_NAME)).unwrap();
         assert!(index_text.contains("\"Alice\""));
+        let chooser = index_response(&decode_index(index_text.as_bytes()).unwrap());
+        assert_eq!(chooser.profiles[0].name, "Alice");
+        assert_eq!(chooser.profiles[0].hide_name, Some(true));
         assert!(index_text.contains("\"Custom network\""));
         assert!(!index_text.contains("192.168.10.42"));
         assert!(!index_text.contains("Private Contact"));
+        assert!(!index_text.contains("avatar-24"));
+        assert!(!index_text.contains("\"badge\""));
+        assert!(!index_text.contains("\"icon\""));
+        assert!(index_text.contains("avatar-03"));
         assert!(!index_text.contains("tice1privatecontactaddress"));
         assert!(!index_text.contains("correct horse battery"));
 
@@ -7077,8 +7452,21 @@ mod tests {
             Instant::now(),
         )
         .unwrap();
+        assert_eq!(unlocked.profile.avatar_id.as_deref(), Some("avatar-03"));
+        assert_eq!(unlocked.profile.badge.as_deref(), Some("A7"));
+        assert_eq!(unlocked.profile.hide_name, Some(true));
+        assert!(!unlocked.profile.hide_balances);
+        assert_eq!(
+            unlocked.profile.wallets[0].icon.as_deref(),
+            Some("tree-pine")
+        );
+        assert_eq!(unlocked.profile.wallets[1].icon.as_deref(), Some("9B"));
         assert_eq!(unlocked.profile.contacts.len(), 1);
         assert_eq!(unlocked.profile.contacts[0].name, "Private Contact");
+        assert_eq!(
+            unlocked.profile.contacts[0].icon.as_deref(),
+            Some("avatar-24")
+        );
 
         // Valid v3 index refuses start_over_in and refuses legacy v2 downgrade via save_state_at.
         assert!(start_over_in(
@@ -7265,6 +7653,41 @@ mod tests {
     }
 
     #[test]
+    fn hidden_names_stay_out_of_pin_dialogs_without_renaming_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = user_profile("private-pin");
+        profile.hide_name = Some(true);
+        profile.network.nethash = Some("aa".repeat(32));
+        profile_create_in(
+            dir.path(),
+            &lock,
+            &vault,
+            profile.clone(),
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+        let mut changed = profile.clone();
+        changed.network.nethash = Some("bb".repeat(32));
+
+        let changes = pin_changes(
+            &pin_state_with(vec![profile.clone()]),
+            &pin_state_with(vec![changed.clone()]),
+        );
+        let text = dialog_text(&changes);
+        assert!(text.starts_with("Hidden profile ("));
+        assert!(!text.contains(&profile.name));
+        assert!(text.contains("aaaaaaaa...aaaaaaaa"));
+        assert!(text.contains("bbbbbbbb...bbbbbbbb"));
+
+        let accept = recording(true);
+        let saved = profile_save_in(dir.path(), &lock, &vault, changed, &accept).unwrap();
+        assert_eq!(dialog_text(&accept.shown.lock().unwrap()[0]), text);
+        assert_eq!(saved.profile.name, profile.name);
+    }
+
+    #[test]
     fn switching_a_pinned_devnet_profile_to_testnet_asks_once_as_a_switch_and_a_refusal_changes_nothing(
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -7419,6 +7842,7 @@ mod tests {
             public_key: Some(sealed.public_key.clone()),
             first_address: None,
             selection: None,
+            icon: None,
             alerts: None,
         });
 
@@ -7550,6 +7974,7 @@ mod tests {
             public_key: Some(sealed_a.public_key),
             first_address: None,
             selection: None,
+            icon: None,
             alerts: None,
         });
         legacy.wallets.push(WalletReference {
@@ -7562,6 +7987,7 @@ mod tests {
             public_key: Some(sealed_b.public_key),
             first_address: None,
             selection: None,
+            icon: None,
             alerts: None,
         });
 
@@ -7739,5 +8165,376 @@ mod tests {
         assert!(cleared.profiles.is_empty());
         assert!(!vault_dir(&data_dir).exists());
         assert!(lock_vault_session(&vault).unlocked.is_none());
+    }
+
+    const PROFILE_ID: &str = "savings";
+    const PASSWORD: &str = "test profile passphrase";
+
+    fn fixture(name: &str) -> Vec<u8> {
+        fs::read(Path::new("../src/test/fixtures/upgrade-0.1.10").join(name)).unwrap()
+    }
+
+    fn payload_fixture() -> Value {
+        serde_json::from_slice(&fixture("vault-payload.json")).unwrap()
+    }
+
+    fn seed_v3(dir: &Path) -> Vec<u8> {
+        fs::write(dir.join(STATE_FILE_NAME), fixture("app-state.json")).unwrap();
+        let (envelope, _) = tauri_plugin_iceroot::vault_crypto::seal_vault(
+            PASSWORD,
+            PROFILE_ID.as_bytes(),
+            &fixture("vault-payload.json"),
+        )
+        .unwrap();
+        let path = vault_file_path(dir, PROFILE_ID).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &envelope).unwrap();
+        envelope
+    }
+
+    fn unlock(
+        dir: &Path,
+        lock: &PersistenceLock,
+        vault: &Arc<Mutex<VaultSession>>,
+    ) -> UnlockedProfileResponse {
+        profile_unlock_in(
+            dir,
+            &dir.join("keystores"),
+            lock,
+            vault,
+            PROFILE_ID,
+            secret_of(PASSWORD),
+            Instant::now(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn index_from_0_1_10_loads_unchanged() {
+        let index = decode_index(&fixture("app-state.json")).unwrap();
+        assert_eq!(index.profiles[1].background_id.as_deref(), Some("roots"));
+        for entry in &index.profiles {
+            assert_eq!(entry.hide_name, None);
+        }
+        let response = serde_json::to_value(index_response(&index)).unwrap();
+        assert!(response["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get("hideName").is_none()));
+        for id in [
+            "roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall",
+            "frost", "tides", "orbit", "halo",
+        ] {
+            assert!(validate_background_id(id), "{id}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let original = seed_v3(dir.path());
+        let profile = unlock(dir.path(), &lock, &vault).profile;
+        assert_eq!(
+            fs::read(vault_file_path(dir.path(), PROFILE_ID).unwrap()).unwrap(),
+            original
+        );
+        let path = dir.path().join(STATE_FILE_NAME);
+        assert_eq!(fs::read(&path).unwrap(), fixture("app-state.json"));
+        assert!(!path.with_extension(UPGRADE_INDEX_BACKUP).exists());
+        profile_save_in(
+            dir.path(),
+            &lock,
+            &vault,
+            profile,
+            &FixedConfirm {
+                allow: false,
+                on_prompt: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), fixture("app-state.json"));
+    }
+
+    #[test]
+    fn v0_1_10_vault_payload_unlocks_and_resaves_without_new_keys() {
+        let decoded = decode_vault_payload(&fixture("vault-payload.json"), PROFILE_ID).unwrap();
+        let encoded = encode_vault_payload(&decoded).unwrap();
+        let actual: Value = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(actual, payload_fixture());
+        assert!(actual["profile"].get("badge").is_none());
+        assert!(actual["profile"].get("hideName").is_none());
+        for key in ["wallets", "contacts"] {
+            assert!(actual["profile"][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry.get("icon").is_none()));
+        }
+    }
+
+    #[test]
+    fn v0_1_10_v2_legacy_file_loads_and_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let expected = &payload_fixture()["profile"];
+        let bytes = serde_json::to_vec_pretty(
+            &json!({"version": 2, "theme": "light", "userProfiles": [expected]}),
+        )
+        .unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let index = read_index(&path).unwrap();
+        assert!(index.profiles.is_empty());
+        assert_eq!(
+            serde_json::to_value(&index.legacy_profiles[0]).unwrap(),
+            *expected
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!path.with_extension(UPGRADE_INDEX_BACKUP).exists());
+
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        profile_migrate_begin_in(
+            dir.path(),
+            &dir.path().join("keystores"),
+            &lock,
+            &vault,
+            PROFILE_ID,
+            secret_of(PASSWORD),
+        )
+        .unwrap();
+        let index = read_index(&path).unwrap();
+        assert!(index.legacy_profiles.is_empty());
+        assert_eq!(index.profiles[0].background_id.as_deref(), Some("glacier"));
+        assert_eq!(
+            serde_json::to_value(unlock(dir.path(), &lock, &vault).profile).unwrap(),
+            *expected
+        );
+        assert_eq!(
+            fs::read(path.with_extension(UPGRADE_INDEX_BACKUP)).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn corrupt_new_fields_are_refused_without_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let index: Value = serde_json::from_slice(&fixture("app-state.json")).unwrap();
+        for (field, bad) in [
+            ("hideName", Value::Null),
+            ("hideName", json!(1)),
+            ("hideName", json!("true")),
+            ("backgroundId", json!(5)),
+            ("backgroundId", json!("nope")),
+            ("extra", json!(true)),
+        ] {
+            let mut invalid = index.clone();
+            invalid["profiles"][0][field] = bad;
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(read_index(&path).is_err(), "{field}");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        let mut invalid = index;
+        invalid["version"] = json!(4);
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(read_index(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!path.with_extension(UPGRADE_INDEX_BACKUP).exists());
+
+        let cases = [
+            ("/profile", "badge", Value::Null),
+            ("/profile", "badge", json!("ab")),
+            ("/profile", "badge", json!(5)),
+            ("/profile/wallets/0", "icon", Value::Null),
+            ("/profile/wallets/0", "icon", json!("")),
+            ("/profile/wallets/0", "icon", json!("avatar-25")),
+            ("/profile/contacts/0", "icon", Value::Null),
+            ("/profile/contacts/0", "icon", json!("")),
+            ("/profile/contacts/0", "icon", json!("avatar-25")),
+        ];
+        seed_v3(dir.path());
+        let vault_path = vault_file_path(dir.path(), PROFILE_ID).unwrap();
+        let (envelope, key) = tauri_plugin_iceroot::vault_crypto::seal_vault(
+            PASSWORD,
+            PROFILE_ID.as_bytes(),
+            &fixture("vault-payload.json"),
+        )
+        .unwrap();
+        fs::write(&vault_path, envelope).unwrap();
+        for (location, field, bad) in cases {
+            let mut invalid = payload_fixture();
+            invalid.pointer_mut(location).unwrap()[field] = bad;
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            assert!(
+                decode_vault_payload(&bytes, PROFILE_ID).is_err(),
+                "{location}/{field}"
+            );
+            let encrypted = tauri_plugin_iceroot::vault_crypto::reseal_vault(
+                &key,
+                PROFILE_ID.as_bytes(),
+                &bytes,
+            )
+            .unwrap();
+            fs::write(&vault_path, &encrypted).unwrap();
+            let lock = PersistenceLock(Arc::new(Mutex::new(())));
+            let vault = Arc::new(Mutex::new(VaultSession::default()));
+            assert!(profile_unlock_in(
+                dir.path(),
+                &dir.path().join("keystores"),
+                &lock,
+                &vault,
+                PROFILE_ID,
+                secret_of(PASSWORD),
+                Instant::now()
+            )
+            .is_err());
+            assert_eq!(fs::read(&vault_path).unwrap(), encrypted);
+            assert_eq!(fs::read(&path).unwrap(), fixture("app-state.json"));
+        }
+        assert!(!vault_path.with_extension(UPGRADE_VAULT_BACKUP).exists());
+    }
+
+    #[test]
+    fn fresh_install_creates_an_alpine_profile_without_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let index = read_index(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(index).unwrap(),
+            json!({"version": 3, "theme": "dark", "profiles": []})
+        );
+        assert!(!path.exists());
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = user_profile("fresh");
+        profile.background_id = Some("alpine".into());
+        profile_create_in(dir.path(), &lock, &vault, profile, secret_of(PASSWORD)).unwrap();
+        let index: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(index["profiles"][0]["backgroundId"], "alpine");
+        assert!(index["profiles"][0].get("hideName").is_none());
+        assert!(!path.with_extension(UPGRADE_INDEX_BACKUP).exists());
+        assert!(!vault_file_path(dir.path(), "fresh")
+            .unwrap()
+            .with_extension(UPGRADE_VAULT_BACKUP)
+            .exists());
+    }
+
+    #[test]
+    fn upgrade_safety_copies_are_byte_exact_and_created_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let original_vault = seed_v3(dir.path());
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = unlock(dir.path(), &lock, &vault).profile;
+        let index_path = dir.path().join(STATE_FILE_NAME);
+        let vault_path = vault_file_path(dir.path(), PROFILE_ID).unwrap();
+        let index_backup = index_path.with_extension(UPGRADE_INDEX_BACKUP);
+        let vault_backup = vault_path.with_extension(UPGRADE_VAULT_BACKUP);
+        assert!(!index_backup.exists());
+        assert!(!vault_backup.exists());
+
+        let confirm = FixedConfirm {
+            allow: false,
+            on_prompt: None,
+        };
+        for name in ["Updated savings", "Long-term savings"] {
+            profile.name = name.into();
+            profile_save_in(dir.path(), &lock, &vault, profile.clone(), &confirm).unwrap();
+            assert_eq!(fs::read(&index_backup).unwrap(), fixture("app-state.json"));
+            assert_eq!(fs::read(&vault_backup).unwrap(), original_vault);
+            assert_ne!(fs::read(&index_path).unwrap(), fixture("app-state.json"));
+            assert_ne!(fs::read(&vault_path).unwrap(), original_vault);
+            assert_eq!(read_index(&index_path).unwrap().profiles[0].name, name);
+        }
+    }
+
+    #[test]
+    fn new_fields_are_refused_by_the_old_shape() {
+        // The 0.1.10 profile shape pins the downgrade behavior.
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Background {
+            Roots,
+            Glacier,
+            Contours,
+            Stars,
+            Crystal,
+            Plain,
+            Aurora,
+            Icefall,
+            Frost,
+            Tides,
+            Orbit,
+            Halo,
+        }
+
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Profile {
+            id: String,
+            name: String,
+            avatar_id: Option<String>,
+            background_id: Option<Background>,
+            #[serde(default)]
+            background_motion: bool,
+            created_at: String,
+            network: NetworkSetting,
+            currency: Currency,
+            hide_balances: bool,
+            selected_wallet_id: Option<String>,
+            wallets: Vec<Wallet>,
+            contacts: Vec<Contact>,
+        }
+
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wallet {
+            id: String,
+            name: String,
+            kind: WalletKind,
+            address: String,
+            created_at: String,
+            index: Option<u32>,
+            public_key: Option<String>,
+            first_address: Option<String>,
+            selection: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            alerts: Option<AlertRule>,
+        }
+
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Contact {
+            id: String,
+            name: String,
+            address: String,
+            note: String,
+        }
+
+        let mut legacy = payload_fixture()["profile"].clone();
+        legacy["backgroundId"] = json!("roots");
+        assert!(serde_json::from_value::<Profile>(legacy.clone()).is_ok());
+        for (location, field, value) in [
+            ("", "backgroundId", json!("alpine")),
+            ("", "hideName", json!(true)),
+            ("", "badge", json!("AB")),
+            ("/wallets/0", "icon", json!("AB")),
+            ("/contacts/0", "icon", json!("avatar-07")),
+        ] {
+            let mut updated = legacy.clone();
+            updated.pointer_mut(location).unwrap()[field] = value;
+            let profile: UserProfile = serde_json::from_value(updated.clone()).unwrap();
+            assert!(
+                validate_user_profile(&profile).is_ok(),
+                "{location}/{field}"
+            );
+            assert!(serde_json::from_value::<Profile>(updated).is_err());
+        }
     }
 }

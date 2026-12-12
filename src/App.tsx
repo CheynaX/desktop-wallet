@@ -5,8 +5,8 @@ import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, ChevronUp, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
-  PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Tag, Trash2,
-  Users, Vote, Wallet2, WalletMinimal, X
+  PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Server, Settings2, ShieldCheck, Tag, Trash2,
+  Users, Vote, Wallet2, WalletMinimal, X, Moon, Palette, Sun, WifiOff
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
@@ -41,6 +41,7 @@ import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErro
 import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { clearDeviceSettings, readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
 import { calendarTooltip, formatCalendarDate, readCalendarMode, writeCalendarMode, type CalendarMode } from "./calendar";
+import { WalletVoteSplit } from "./WalletVoteSplit";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { WalletGovernance } from "./GovernancePage";
@@ -82,9 +83,11 @@ import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import { LocalDataRecovery, OrphanKeystores } from "./LocalDataRecovery";
 import { firstAddressOf, indexOf } from "./accounts";
-import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
+import { EditableIcon, WalletIcon, type SaveIcon } from "./WalletIcon";
+import { KIND_LABEL, SettingsWallets, type SettingsWalletsProps } from "./SettingsWallets";
 import { NotificationsPage } from "./NotificationsPage";
 import { TrackWalletFlow } from "./TrackWalletFlow";
+import { Contacts } from "./ContactIndex";
 import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
 import { deleteWallets, listsNoWallet, stillListed, type DeletionOutcome } from "./walletDeletion";
 import { DeleteAllWalletsFlow, DeleteWalletFlow } from "./DeleteWalletFlows";
@@ -94,16 +97,17 @@ import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
+import "./settings-page.css";
 type Profile = WalletReference;
 type WalletView = {
   theme: "light" | "dark"; profileName: string; avatarId: string | null; backgroundId: string; backgroundMotion: boolean; network: NetworkSetting;
-  currency: "USD" | "EUR"; hideBalances: boolean; selectedWalletId: string | null;
+  currency: "USD" | "EUR"; hideName: boolean; hideBalances: boolean; selectedWalletId: string | null;
   profiles: WalletReference[]; contacts: Contact[];
 };
 function viewFor(profile: UserProfile | null, theme: ProfileIndex["theme"]): WalletView {
   return profile ? { theme, profileName: profile.name, avatarId: profile.avatarId ?? null, backgroundId: profile.backgroundId ?? "roots", backgroundMotion: profile.backgroundMotion ?? false, network: profile.network, currency: profile.currency,
-    hideBalances: profile.hideBalances, selectedWalletId: profile.selectedWalletId, profiles: profile.wallets, contacts: profile.contacts }
-    : { theme, profileName: "", avatarId: null, backgroundId: "roots", backgroundMotion: false, network: defaultNetwork, currency: "USD", hideBalances: false,
+    hideName: profile.hideName ?? false, hideBalances: profile.hideBalances, selectedWalletId: profile.selectedWalletId, profiles: profile.wallets, contacts: profile.contacts }
+    : { theme, profileName: "", avatarId: null, backgroundId: "roots", backgroundMotion: false, network: defaultNetwork, currency: "USD", hideName: false, hideBalances: false,
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
@@ -111,6 +115,7 @@ function summaryFromProfile(profile: UserProfile): ProfileSummary {
   return {
     id: profile.id,
     name: profile.name,
+    ...(profile.hideName ? { hideName: true } : {}),
     avatarId: profile.avatarId ?? null,
     backgroundId: profile.backgroundId ?? "roots",
     backgroundMotion: profile.backgroundMotion === true,
@@ -123,7 +128,7 @@ function summaryFromProfile(profile: UserProfile): ProfileSummary {
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "locks" | "swap" | "keys" | "names" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile" | "validatorDashboard";
+type Page = "profile" | "walletDetail" | "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "locks" | "swap" | "keys" | "names" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile" | "validatorDashboard";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -132,37 +137,23 @@ function creationStopped(minutes: LockMinutes): string {
 /** The toast of the inactivity lock. An alert's toast does not replace it while it shows. */
 const LOCK_NOTICE = "Profile locked after inactivity";
 
-// An item without a page is a planned feature: it has a disabled look and no action, and appears
-// only in dev mode unless it is `standard`, which shows it for every profile.
-type NavItem = { label: string; icon: LucideIcon; page?: Page; standard?: true; description?: string; /** Shown only when the selected wallet's account is a registered validator. */ when?: "validator" };
-const navSections: { label: string; named?: true; items: NavItem[] }[] = [
+// Every operation starts inside the wallet whose account it uses.
+const walletPages = new Set<Page>([
+  "walletDetail", "assets", "activity", "send", "receive", "burn", "locks", "swap", "keys", "names",
+  "vote", "validatorProfile", "validatorDashboard"
+]);
+type NavItem = { label: string; icon: LucideIcon; page?: Page; description?: string };
+const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
     { page: "wallets", label: "Wallets", icon: Wallet2 },
-    { page: "keys", label: "Account keys", icon: KeyRound },
-    { page: "assets", label: "Assets", icon: Layers3 },
-    { page: "activity", label: "Activity", icon: Activity }
-  ] },
-  { label: "Operations", items: [
-    { page: "send", label: "Send", icon: ArrowUpRight },
-    { page: "receive", label: "Receive", icon: ArrowDownLeft },
-    { page: "burn", label: "Burn", icon: Flame },
-    { page: "locks", label: "Locks", icon: Lock },
-    { page: "swap", label: "Swap", icon: ArrowLeftRight },
-    { page: "names", label: "Names", icon: Tag },
     { page: "contacts", label: "Contacts", icon: Users }
   ] },
   { label: "Governance", items: [
-    { page: "governance", label: "Validators", icon: Server },
-    { page: "vote", label: "Vote", icon: Vote }
-  ] },
-  { label: "My validator", named: true, items: [
-    { page: "validatorDashboard", label: "Validator", icon: Gauge, when: "validator" },
-    { label: "Proposal", icon: Megaphone, standard: true, description: "Validator proposals are made in the validator portal." },
-    { page: "validatorProfile", label: "Profile", icon: IdCard, standard: true }
+    { page: "governance", label: "Validators", icon: Server }
   ] },
   { label: "Network", items: [
-    { label: "Peers", icon: NetworkIcon }
+    { label: "Peers", icon: NetworkIcon, description: "Peer management is not available yet." }
   ] }
 ];
 const notificationsItem: NavItem = { page: "notifications", label: "Notifications", icon: Bell };
@@ -175,25 +166,27 @@ function writePreference(setting: Extract<DeviceSetting, "sidebarLabels" | "devM
   try { writeSetting(setting, value ? "1" : "0"); } catch { return; }
 }
 const titles: Record<Page, { title: string; sub: string }> = {
-  overview: { title: "Overview", sub: "Balances, recent activity and network status across your wallets." },
+  overview: { title: "Overview", sub: "Portfolio balances and network status." },
+  walletDetail: { title: "Wallets", sub: "" },
   wallets: { title: "Wallets", sub: "View your wallets and saved address references." },
-  assets: { title: "Assets", sub: "Every asset. Its whole story." },
-  activity: { title: "Activity", sub: "Your transactions, in order." },
-  send: { title: "Send", sub: "Prepare a transfer and review every detail." },
+  assets: { title: "Assets", sub: "See what you hold and manage the assets you’ve created." },
+  activity: { title: "Activity", sub: "Follow your transfers, votes and other transactions. Open a row to see the details." },
+  send: { title: "Send", sub: "Choose a recipient and check the details before you sign." },
   burn: { title: "Burn", sub: "Permanently remove coins from your wallet." },
-  locks: { title: "Locks", sub: "Hold units for someone until a time, or until a secret is shown." },
-  swap: { title: "Swap", sub: "Trade one asset for another in one step." },
-  keys: { title: "Account keys", sub: "How this account is signed: a second key, a new key, or a multisig." },
-  names: { title: "Names", sub: "Register, claim or transfer this wallet’s name." },
-  receive: { title: "Receive", sub: "A place for your next transfer." },
+  locks: { title: "Locks", sub: "Set the conditions for someone to collect a payment." },
+  swap: { title: "Swap", sub: "Make an offer or see what someone wants to trade with you." },
+  keys: { title: "Account keys", sub: "Decide who can move funds from this wallet." },
+  names: { title: "Names", sub: "" },
+  receive: { title: "Receive", sub: "Share this wallet’s address with the person sending you funds." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Validators", sub: "Follow the validators on the network." },
-  vote: { title: "Vote", sub: "Set or withdraw this wallet’s vote for validators." },
+  vote: { title: "Vote", sub: "Choose who to support. Your vote splits as evenly as possible." },
+  profile: { title: "Profile", sub: "Your name and appearance on this device." },
   settings: { title: "Settings", sub: "Preferences, privacy, security, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
-  validatorProfile: { title: "Profile", sub: "What the network holds about this wallet's validator." },
-  validatorDashboard: { title: "Validator", sub: "How this wallet's validator is doing: rewards, blocks, rank, voters and sharing." }
+  validatorProfile: { title: "Validator profile", sub: "See where this wallet stands and what it takes to sign blocks." },
+  validatorDashboard: { title: "Validator", sub: "Follow the blocks you sign, the rewards you earn and the people voting for you." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -225,7 +218,8 @@ export default function App() {
   const [showOrphans, setShowOrphans] = useState(false);
   const [persisting, setPersisting] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
-  const [page, setPage] = useState<Page>("overview");
+  const [requestedPage, setPage] = useState<Page>("overview");
+  const [openedWallet, setOpenedWallet] = useState<{ profileId: string; walletId: string } | null>(null);
   const [data, setData] = useState<WalletData | null>(null);
   const [net, setNet] = useState<Network | null>(null);
   const [networkError, setNetworkError] = useState("");
@@ -256,6 +250,10 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
   const [walletMenu, setWalletMenu] = useState(false);
+  const profileMenuButton = useRef<HTMLButtonElement>(null);
+  const profileMenu = useRef<HTMLDivElement>(null);
+  const dismissProfileMenu = useCallback(() => setWalletMenu(false), []);
+  useDismiss(walletMenu, dismissProfileMenu, profileMenuButton, profileMenu);
   const [networkMenu, setNetworkMenu] = useState(false);
   const [sidebarLabels, setSidebarLabels] = useState(() => readPreference("sidebarLabels"));
   const [devMode, setDevMode] = useState(() => readPreference("devMode"));
@@ -272,6 +270,13 @@ export default function App() {
   const navHintTarget = useRef<HTMLElement | null>(null);
   const latestUnlocked = useRef<UnlockedProfileData | null>(unlocked);
   latestUnlocked.current = unlocked;
+  // A default wallet is not permission to use it. Losing the open wallet (e.g.
+  // on deletion) returns to the list instead of falling through to the next one.
+  const hasOpenWallet = openedWallet !== null && activeProfile?.id === openedWallet.profileId
+    && activeProfile.selectedWalletId === openedWallet.walletId
+    && activeProfile.wallets.some(wallet => wallet.id === openedWallet.walletId);
+  const page = walletPages.has(requestedPage) && !hasOpenWallet ? "wallets" : requestedPage;
+  const inWallet = walletPages.has(page);
   const pageNow = useRef<Page>(page);
   pageNow.current = page;
   // Counts the times the open profile session ended or began (lock, switch, reset, unlock, create): a save that
@@ -344,21 +349,23 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [toast]);
 
-  const state = viewFor(activeProfile, profileIndex.theme);
+  // Only mask the rendered view. Edits always start from the underlying, unmasked profile.
+  const view = viewFor(activeProfile, profileIndex.theme);
+  const state = view.hideName ? { ...view, profileName: "Hidden profile" } : view;
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   const signingWallets = state.profiles.filter(profile => profile.kind === "phrase");
   // The Validator page is for a wallet whose account is a registered validator; the data of the connected network says so, with no read of its own.
   const selectedView = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
   const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
-  // Another wallet was chosen while the page was open: the Profile page stays for everyone. Nothing moves while the data is not read.
+  // A refresh can remove a validator from the directory while its dashboard is open.
   useEffect(() => { if (page === "validatorDashboard" && data !== null && !isValidator) setPage("validatorProfile"); }, [page, data, isValidator]);
-  const { more: navMore, onScroll: readNavMore } = useNavMore(navList, [devMode, isValidator, sidebarLabels, compactWindow, sidebarOpen]);
+  const { more: navMore, onScroll: readNavMore } = useNavMore(navList, [devMode, sidebarLabels, compactWindow, sidebarOpen]);
   // The page opens at its top, and the sidebar scrolls the open page's item into view.
   useEffect(() => { if (contentArea.current) contentArea.current.scrollTop = 0; }, [page]);
   useEffect(() => {
     const item = navList?.querySelector<HTMLElement>(".nav-link.active");
     if (navList && item) scrollItemIntoNav(navList, item);
-  }, [navList, page, devMode, isValidator, sidebarLabels, compactWindow, sidebarOpen]);
+  }, [navList, page, devMode, sidebarLabels, compactWindow, sidebarOpen]);
   const deletionOffer = usePhraseOffer(activeProfile?.id ?? "", action?.kind === "deleteWallet" ? [action.wallet] : []);
   const checkedNet = identityPending ? null : net;
   const pinned = activeProfile?.network.nethash;
@@ -465,6 +472,7 @@ export default function App() {
       next.backgroundMotion !== before.backgroundMotion ||
       next.network !== before.network ||
       next.currency !== before.currency ||
+      next.hideName !== before.hideName ||
       next.hideBalances !== before.hideBalances ||
       next.selectedWalletId !== before.selectedWalletId ||
       next.profiles !== before.profiles ||
@@ -476,8 +484,8 @@ export default function App() {
           ...current.profile,
           name: next.profileName,
           avatarId: next.avatarId,
-          backgroundId: next.backgroundId,
-          backgroundMotion: next.backgroundMotion,
+          ...(next.backgroundId !== before.backgroundId ? { backgroundId: next.backgroundId } : {}),
+          ...(next.backgroundMotion !== before.backgroundMotion ? { backgroundMotion: next.backgroundMotion } : {}),
           network: next.network,
           currency: next.currency,
           hideBalances: next.hideBalances,
@@ -485,6 +493,8 @@ export default function App() {
           wallets: next.profiles,
           contacts: next.contacts,
         };
+        if (next.hideName) updatedProfile.hideName = true;
+        else delete updatedProfile.hideName;
         return { ...current, profile: updatedProfile };
       });
     }
@@ -655,11 +665,27 @@ export default function App() {
     return kept.map(setting => DEVICE_RESETS[setting].label);
   }
   function closeLocalData() { setAction(null); setLocalDataFocus(true); }
-  function navigate(next: Page) { if (deletingNow.current) return; rowFlow.current = null; setRowFocus(null); setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
-  function chooseWallet(id: string, next?: Page) {
-    if (persisting) return;
+  function navigate(next: Page) {
+    if (deletingNow.current) return;
+    if (!walletPages.has(next)) setOpenedWallet(null);
+    rowFlow.current = null;
+    setRowFocus(null);
+    setNavHint(null);
+    setBackgroundPreview(null);
+    setAction(null);
+    setPage(next);
+    setSidebarOpen(false);
+    setWalletMenu(false);
+    setNetworkMenu(false);
+  }
+  function chooseWallet(id: string) {
     updateState(current => ({ ...current, selectedWalletId: id }));
-    if (next) navigate(next);
+  }
+  function openWallet(id: string) {
+    if (persisting || deletingNow.current || !activeProfile?.wallets.some(wallet => wallet.id === id)) return;
+    chooseWallet(id);
+    setOpenedWallet({ profileId: activeProfile.id, walletId: id });
+    navigate("walletDetail");
   }
   function openRowFlow(next: RowFlow) {
     rowFlow.current = { action: next, walletId: next.wallet.id };
@@ -775,9 +801,36 @@ export default function App() {
     } finally { deletingNow.current = false; setDeleting(false); }
   }
 
-  async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
+  // An icon edit applies only to the latest saved entry, never to a stale copy of its address or name.
+  const saveIcon = (collection: "wallets" | "contacts"): SaveIcon => async (id, value) => {
+    const saved = await persistProfile(latest => {
+      if (latest.id !== activeProfileId) throw new Error("The profile changed.");
+      const update = <T extends WalletReference | Contact>(entries: T[]): T[] => {
+        if (!entries.some(item => item.id === id)) throw new Error("The entry changed.");
+        return entries.map(item => {
+          if (item.id !== id) return item;
+          const next = { ...item };
+          if (value === undefined) delete next.icon;
+          else next.icon = value;
+          return next;
+        });
+      };
+      return collection === "wallets"
+        ? { ...latest, wallets: update(latest.wallets) }
+        : { ...latest, contacts: update(latest.contacts) };
+    });
+    if (!saved) throw new Error("The profile closed.");
+  };
+
+  async function saveAppearance(avatarId: string | null, backgroundId: string | null | undefined, backgroundMotion: boolean) {
     if (!activeProfile) return;
-    await persistProfile(latest => ({ ...latest, avatarId, backgroundId, backgroundMotion }));
+    const saved = await persistProfile(latest => ({
+      ...latest,
+      ...(avatarId !== (activeProfile.avatarId ?? null) ? { avatarId } : {}),
+      ...(backgroundId !== activeProfile.backgroundId ? { backgroundId } : {}),
+      ...(backgroundMotion !== (activeProfile.backgroundMotion ?? false) ? { backgroundMotion } : {}),
+    }));
+    if (!saved) throw new Error("The profile closed.");
   }
 
   async function copy(value: string, label = "Copied") {
@@ -999,31 +1052,31 @@ export default function App() {
     net: pageNet,
     data: pageData,
     selectedWalletId: selected?.id ?? "",
-    onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })),
+    fixedWallet: inWallet,
+    onSelectWallet: openWallet,
     hideBalances: state.hideBalances,
     heldIds: new Set(signingWallets.map(profile => profile.id)),
     calendar,
   });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
   const operationProps = operations && selected ? {
-    operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height,
+    operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height, privateMode: state.hideBalances,
     onChanged: refreshData, onActivity: () => navigate("activity"),
   } : null;
-  const labelsShown = sidebarLabels && !compactWindow;
   const withoutWallets = state.profiles.length === 0;
   const renderSigningPrompt = (actionLabel: string) => (
     <SigningWalletPrompt
       actionLabel={actionLabel}
       trackedWalletName={selected?.kind === "watch" ? selected.name : undefined}
       signingWallets={signingWallets}
-      onSelectWallet={id => chooseWallet(id)}
+      onSelectWallet={openWallet}
       onCreate={() => openCreateWallet("create")}
       onImport={() => openCreateWallet("import")}
     />
   );
 
   function showNavHint(target: HTMLElement, label: string) {
-    if (labelsShown) return;
+    if (sidebarLabels) return;
     navHintTarget.current = target;
     const rect = target.getBoundingClientRect();
     setNavHint({ label, top: rect.top + rect.height / 2, left: rect.right + 13 });
@@ -1045,20 +1098,28 @@ export default function App() {
     event.preventDefault();
     target.focus();
   }
-  const pageSection = navSections.find(section => section.named && section.items.some(item => item.page === page));
-  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || deleting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
-    <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
+  const navPage = inWallet ? "wallets" : page;
+  const labelAction = sidebarLabels ? "Hide labels" : "Show labels";
+  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${sidebarLabels ? " is-expanded" : ""}`} inert={persisting || deleting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
+    <div className="sidebar-top">
+      <Brand compact={!sidebarLabels} />
+      <button type="button" className="icon-button sidebar-label-toggle" aria-label={labelAction}
+        title={labelAction} aria-controls="wallet-navigation-items" aria-expanded={sidebarLabels} onClick={toggleSidebarLabels}>
+        {sidebarLabels ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
+      </button>
+      <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
+    </div>
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkLabel}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{networkLabel}</small></span><ChevronDown size={15} />
     </button>
     {networkMenu && <NetworkOptions current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} onClose={() => setNetworkMenu(false)} />}
     <div className="sidebar-nav" data-more-above={navMore.above || undefined} data-more-below={navMore.below || undefined}>
-      <nav ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
+      <nav id="wallet-navigation-items" ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
         {navSections.map(section => {
-          const items = section.items.filter(item => (item.page || item.standard || devMode) && (item.when !== "validator" || isValidator));
+          const items = section.items.filter(item => item.page || devMode);
           return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
             <span className="nav-label" aria-hidden="true">{section.label}</span>
-            {items.map(item => <NavButton key={item.label} item={item} hintText={section.named ? `${section.label}: ${item.label}` : item.label} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
+            {items.map(item => <NavButton key={item.label} item={item} hintText={item.label} active={navPage === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
           </div>;
         })}
       </nav>
@@ -1067,24 +1128,24 @@ export default function App() {
     </div>
     <div className="sidebar-bottom">
       <NavButton item={notificationsItem} active={page === "notifications"} onClick={() => navigate("notifications")} {...hint} />
+      <NavButton item={{ page: "profile", label: "Profile", icon: IdCard }} active={page === "profile"} onClick={() => navigate("profile")} {...hint} />
       <NavButton item={{ page: "settings", label: "Settings", icon: Settings2 }} active={page === "settings"} onClick={() => navigate("settings")} {...hint} />
       <div className="sidebar-utilities">
         <button type="button" role="switch" aria-checked={devMode} aria-label="Dev mode" className={`sidebar-utility dev-mode-switch${devMode ? " is-on" : ""}`} onClick={() => { setNavHint(null); toggleDevMode(); }}
           onMouseEnter={event => showNavHint(event.currentTarget, `Dev mode: ${devMode ? "on" : "off"}`)} onFocus={event => showNavHint(event.currentTarget, `Dev mode: ${devMode ? "on" : "off"}`)} onMouseLeave={hint.onHintEnd} onBlur={hint.onHintEnd}>
           <CodeXml size={17} /><span className="sidebar-utility-label">Dev mode</span><span className="dev-switch-track" aria-hidden="true" />
         </button>
-        {!compactWindow && <button type="button" className="sidebar-utility" aria-label={labelsShown ? "Hide labels" : "Show labels"} title={labelsShown ? "Hide labels" : undefined} onClick={toggleSidebarLabels}
-          onMouseEnter={event => showNavHint(event.currentTarget, "Show labels")} onFocus={event => showNavHint(event.currentTarget, "Show labels")} onMouseLeave={hint.onHintEnd} onBlur={hint.onHintEnd}>
-          {labelsShown ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
-        </button>}
       </div>
       <div className="sidebar-version">v{APP_VERSION}</div>
     </div>
   </aside>;
 
-  const hidePageHeading = action !== null
+  const subpage = inWallet && page !== "walletDetail" && !action && selected;
+  const hidePageHeading = action !== null || page === "walletDetail"
     || (page === "send" && flowNet !== null && selected?.kind === "phrase")
     || (page === "burn" && operationProps !== null && selected?.kind === "phrase");
+
+  const notes = <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />;
 
   return <div className="app-shell" data-theme={state.theme}>
     <WalletBackdrop backgroundId={backgroundPreview?.backgroundId ?? state.backgroundId} motion={backgroundPreview?.backgroundMotion ?? state.backgroundMotion} />
@@ -1093,24 +1154,64 @@ export default function App() {
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
     <div className="app-main">
       <header className="topbar" inert={persisting || deleting}>
-        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} />{pageSection && <><span>{pageSection.label}</span><ChevronRight size={13} /></>}<span>{titles[page].title}</span></div></div>
+        <div className="topbar-left">
+          {compactWindow && <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"
+            aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button>}
+          <ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />
+          <div className="breadcrumb">
+            <span>{inWallet && !action ? "Wallets" : state.profileName}</span><ChevronRight size={13} />
+            <span>{page === "walletDetail" && !action ? selected?.name : titles[page].title}</span>
+          </div>
+        </div>
         <div className="topbar-actions">
-          <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
-          <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
-          {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={() => { void lockActiveProfile("Profile locked."); }}><Lock size={15} /> Lock profile</button><button onClick={() => { void switchProfile(); }}><Users size={15} /> Switch profile</button></div>}
+          <button className="icon-button theme-toggle" title={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
+            aria-label={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
+            onClick={() => updateState(current => ({ ...current, theme: current.theme === "dark" ? "light" : "dark" }))}>
+            {state.theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
+          </button>
+          <button ref={profileMenuButton} className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile menu"><Avatar avatarId={state.avatarId} name={state.profileName} hideName={state.hideName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
+          {walletMenu && <div ref={profileMenu} className="wallet-popover">
+            <div className="menu-privacy">
+              <PrivacySwitches state={state} onChange={updateState} />
+            </div>
+            <button onClick={() => navigate("profile")}><IdCard size={16} /> View profile</button>
+            <button onClick={() => { void switchProfile(); }}><Users size={16} /> Switch profile</button>
+            <button onClick={() => { void lockActiveProfile("Profile locked."); }}><Lock size={16} /> Lock profile</button>
+          </div>}
         </div>
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
-      <main ref={contentArea} className="content" data-page={page}><div key={page} className="page-frame">
+      <main ref={contentArea} className="content" data-page={page}><div key={requestedPage} className="page-frame">
         {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
-        {!hidePageHeading && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
-        <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />
+        {subpage && <div className="wallet-trail">
+          <button type="button" className="wallet-return" title={`Back to ${subpage.name}`} disabled={persisting || deleting}
+            onClick={() => navigate("walletDetail")}><ArrowLeft size={16} aria-hidden="true" />Back to wallet</button>
+          <span className="wallet-trail-identity">
+            <span className="wallet-trail-icon"><WalletIcon name={subpage.name} value={subpage.icon} /></span>
+            <strong>{subpage.name}</strong>
+            {!state.hideBalances && <code>{subpage.address.slice(0, 9)}…{subpage.address.slice(-6)}</code>}
+          </span>
+          {notes}
+        </div>}
+        {hidePageHeading ? (!subpage && notes) : <div className="page-heading">
+          <div>
+            <div className="page-title-line">
+              <h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1>
+              {!subpage && notes}
+            </div>
+            {titles[page].sub && <p>{page === "burn" ? `Burning permanently removes ${ticker} from circulation.` : titles[page].sub}</p>}
+          </div>
+          {page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}
+          {page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
+          {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
+          {page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
+        </div>}
         <VoteWarningBanner warnings={shownWarnings} />
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
-          : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
+          : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={activeProfile.backgroundId} backgroundMotion={activeProfile.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
           : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={(oldPw, newPw) => changeProfilePassword(activeProfile.id, oldPw, newPw)} onExit={() => setAction(null)} />
           : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { downloadProfileMetadata(activeProfile); closeLocalData(); }} onExit={closeLocalData} />
           : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} />
@@ -1123,21 +1224,21 @@ export default function App() {
             phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => showPhraseFrom(action)} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
           : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} />
           : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} />
-          : action ? <WalletActionFlow onWallet={mode => { setAction(null); openCreateWallet(mode); }} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} requireResetPassword={action.kind === "reset"} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+          : action ? <WalletActionFlow theme={state.theme} onWallet={mode => { setAction(null); openCreateWallet(mode); }} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} requireResetPassword={action.kind === "reset"} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && (withoutWallets
             ? <div className="dashboard-view">
               <EmptyWalletCard name={state.profileName} copy={overviewCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
-              {walletProps ? <NetworkStatusPanel net={walletProps.net} height={walletProps.data.height} calendar={calendar} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />}
+              {walletProps ? <NetworkStatusPanel net={walletProps.net} height={walletProps.data.height} calendar={calendar} /> : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />}
             </div>
             : walletProps
-              ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} />
-              : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />)}
-          {page === "wallets" && <Wallets profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
+              ? <WalletOverview {...walletProps} onOpenWallet={openWallet} onWallets={() => navigate("wallets")} onGovernance={() => navigate("governance")} />
+              : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />)}
+          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps
               ? operationProps
-                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} privateMode={state.hideBalances}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
+                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
                 : <WalletAssets {...walletProps} />
               : <Assets />)}
           {page === "activity" && (withoutWallets
@@ -1146,48 +1247,52 @@ export default function App() {
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
             : flowNet
-              ? <PqSendFlow key={selected.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
+              ? <PqSendFlow key={selected.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(`burn ${ticker}`)
             : operationProps
-              ? <BurnPage key={selected.id} {...operationProps} onExit={() => navigate("overview")} />
-              : <p>Connect to the confirmed network to burn {ticker}.</p>)}
+              ? <BurnPage key={selected.id} {...operationProps} onExit={() => navigate("walletDetail")} />
+              : <WalletOffline>Connect to the confirmed network to burn {ticker}.</WalletOffline>)}
           {(page === "locks" || page === "swap" || page === "keys") && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(page === "locks" ? "lock units" : page === "swap" ? "swap assets" : "change how this account is signed")
             : operationProps
-              ? <AccountPage key={`${page}-${selected.id}`} page={page} {...operationProps} onExit={() => navigate("overview")} />
-              : <p>Connect to the confirmed network to use this page.</p>)}
+              ? <AccountPage key={`${page}-${selected.id}`} page={page} {...operationProps} onExit={() => navigate("walletDetail")} />
+              : <WalletOffline>Connect to the confirmed network to use this page.</WalletOffline>)}
           {page === "names" && (!selected
             ? renderSigningPrompt("manage names")
             : operationProps
-              ? <NamesPage key={selected.id} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("manage names") : undefined} />
-              : <p>Connect to the confirmed network to read the wallet’s name.</p>)}
+              ? <NamesPage key={selected.id} walletIcon={selected.icon} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("manage names") : undefined} />
+              : <WalletOffline>Connect to the confirmed network to read the wallet’s name.</WalletOffline>)}
           {page === "receive" && (!selected
             ? <EmptyWalletCard name={state.profileName} copy={receiveCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
-          {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} />}
+          {page === "contacts" && <Contacts contacts={state.contacts} theme={state.theme} onSaveIcon={saveIcon("contacts")} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
+          {page === "governance" && (walletProps
+            ? <WalletGovernance {...walletProps} selected={null} directoryOnly />
+            : <p>Connect to read the validator directory.</p>)}
           {page === "vote" && (!selected
             ? renderSigningPrompt("vote")
             : operationProps
-              ? <VotePage key={selected.id} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
-              : <p>Connect to the confirmed network to read the vote.</p>)}
+              ? <VotePage key={selected.id} {...operationProps} wallet={walletProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
+              : <WalletOffline>Connect to the confirmed network to read the vote.</WalletOffline>)}
+          {(page === "validatorProfile" || page === "validatorDashboard") && !walletProps && <WalletOffline>Connect to read validator details.</WalletOffline>}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
           {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}
-          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} calendar={calendar} onCalendar={chooseCalendar} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onChangePassword={() => setAction({ kind: "changePassword" })} onLockProfile={() => { void lockActiveProfile("Profile locked."); }} onExport={() => setAction({ kind: "exportData" })} onClearSettings={() => setAction({ kind: "clearSettings" })} onDeleteAll={() => openDeletion({ kind: "deleteAllWallets" })} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={() => { void switchProfile(); }} onChangeNetwork={() => setAction({ kind: "network" })} networkText={`${networkLabel}: ${activeProfile.network.relay.replace(/^https?:\/\//, "").replace(/\/api$/, "")}. ${notLiveNote()}`.trim()}
+          {page === "profile" && <PersonalProfile state={state} onChange={updateState}
+            onSwitchProfile={() => { void switchProfile(); }} onAppearance={() => setAction({ kind: "appearance" })} />}
+          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} calendar={calendar} onCalendar={chooseCalendar} onChange={updateState} onChangePassword={() => setAction({ kind: "changePassword" })} onLockProfile={() => { void lockActiveProfile("Profile locked."); }} onExport={() => setAction({ kind: "exportData" })} onClearSettings={() => setAction({ kind: "clearSettings" })} onDeleteAll={() => openDeletion({ kind: "deleteAllWallets" })} onReset={() => setAction({ kind: "reset" })} onChangeNetwork={() => setAction({ kind: "network" })} networkLabel={networkLabel}
             localDataFocus={localDataFocus} onLocalDataFocused={() => setLocalDataFocus(false)}
-            wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
-              sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
+            wallets={{ selectedId: selected?.id ?? null, onChoose: chooseWallet, onOpen: openWallet,
               onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openDeletion({ kind: "deleteWallet", wallet }, openRowFlow),
               focusId: rowFocus, onFocusTaken: () => setRowFocus(null), onShowPhrase: wallet => openRowFlow({ kind: "showPhrase", wallet }) }} />}
         </>}
       </div></main>
-      {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
+      {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onSelect={openWallet} />}
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
@@ -1339,22 +1444,24 @@ function NavButton({ item, hintText = item.label, active, onClick, onHint, onHin
   </>;
 }
 
-function DashboardRail({ state, selected, showActions, onSetup, onSelect }: { state: WalletView; selected: Profile | null; showActions: boolean; onSetup: (step?: SetupStep) => void; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
+function DashboardRail({ state, selected, showActions, onSetup, onSelect }: { state: WalletView; selected: Profile | null; showActions: boolean; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void }) {
   return <aside className="context-rail" aria-label="Wallet shortcuts">
     {showActions && <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>}
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
-    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar">{initials(profile.name)}</span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
+    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;
 }
 
 function Overview({ state, onNavigate, onSelect }: { state: WalletView; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
   const [scope, setScope] = useState<WalletScope>("all");
-  const wallets = state.profiles.map(profile => ({ id: profile.id, name: profile.name, detail: KIND_LABEL[profile.kind] }));
-  const scoped = wallets.some(wallet => wallet.id === scopedWalletId(scope));
-  const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) onSelect(id); };
+  const wallets = state.profiles.map(profile => ({ id: profile.id, name: profile.name, icon: profile.icon, detail: KIND_LABEL[profile.kind] }));
+  const scoped = wallets.find(wallet => wallet.id === scopedWalletId(scope));
   return <div className="dashboard-view">
     <section className="portfolio-hero">
-      <div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><span className="connection-note"><span />Network connection unavailable</span>{state.profiles.length > 0 && <div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div>}</div>
+      <div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={setScope} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><span className="connection-note"><span />Network connection unavailable</span>{state.profiles.length > 0 && <div className="portfolio-actions">
+        <button className="button button-primary" onClick={() => scoped ? onSelect(scoped.id) : onNavigate("wallets")}>
+          <Wallet2 size={17} />{scoped ? "Open wallet" : "View wallets"}
+        </button></div>}</div>
       <IceLandscape />
     </section>
     <div className="overview-summary"><button onClick={() => onNavigate("wallets")}><span className="summary-icon"><Wallet2 size={19} /></span><span><strong>{state.profiles.length} {state.profiles.length === 1 ? "wallet" : "wallets"}</strong><small>In this profile</small></span><ArrowRight size={16} /></button><button onClick={() => onNavigate("contacts")}><span className="summary-icon"><Users size={19} /></span><span><strong>{state.contacts.length} {state.contacts.length === 1 ? "contact" : "contacts"}</strong><small>In your address book</small></span><ArrowRight size={16} /></button></div>
@@ -1367,10 +1474,11 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
   return tab[0].toUpperCase() + tab.slice(1);
 }
 
-function Wallets({ profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
-  const [view, setView] = useState<"list" | "detail">("list");
+function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
+  const [showMore, setShowMore] = useState(false);
+  const proposalReason = useId();
   const [tab, setTab] = useState<WalletTab>("activity");
-  const offered = usePhraseOffer(profileId, view === "detail" && selected ? [selected] : []);
+  const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
   const displayBalance = (id?: string) => {
     if (state.hideBalances) return "••••";
     if (!net || !data) return "Balance unavailable";
@@ -1378,11 +1486,123 @@ function Wallets({ profileId, networkName, data, net, state, selected, calendar,
     const wallets = id ? data.wallets.filter(wallet => wallet.ref.id === id) : data.wallets;
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
-  const pageProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
-  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address"><code>{state.hideBalances ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> {networkName}</span>{selected.kind === "phrase" && <button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button>}<button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button>{offered.has(selected.id) && <button onClick={() => onShowPhrase(selected)} title="Show recovery phrase" aria-label="Show recovery phrase"><FileKey size={17} /></button>}<button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Delete this wallet" aria-label="Delete this wallet"><Trash2 size={17} /></button></div></div></div>
-    <div className="wallet-detail-body"><div className="wallet-detail-primary"><nav className="wallet-tabs" aria-label="Wallet sections">{(["activity", "governance", "assets"] as const).map(item => <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{walletTabLabel(item, selected.kind)}</button>)}</nav><div className="wallet-tab-content" key={tab}>{tab === "activity" ? (pageProps ? <WalletActivity {...pageProps} /> : <p>Connect to read history.</p>) : tab === "governance" ? (<div className="wallet-tab-empty"><Server size={23} /><strong>Validators</strong><p>Review this wallet's vote. A tracked wallet cannot vote.</p><button className="text-link" onClick={() => onNavigate("governance")}>Open Validators <ArrowRight size={14} /></button></div>) : pageProps ? <WalletAssets {...pageProps} /> : <p>Connect to read balances.</p>}</div><div className="wallet-detail-meta"><div><span>TYPE</span><strong>{KIND_LABEL[selected.kind]}</strong></div><div><span>CREATED</span><strong><time dateTime={selected.createdAt} title={calendarTooltip(selected.createdAt, calendar, "date")}>{formatCalendarDate(selected.createdAt, calendar)}</time></strong></div><div><span>NETWORK</span><strong>{networkName}</strong></div></div></div><aside className="wallet-detail-side" aria-label="Your wallets">{state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}><span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong></button>)}<button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button></aside></div>
+  const account = data?.wallets.find(row => row.ref.id === selected?.id);
+  const readable = !data || !!account;
+  const canSign = selected?.kind === "phrase";
+  const pageProps = net && data ? { net, data, fixedWallet: true, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
+  if (detail && selected) return <div className="wallet-detail-shell">
+    <div className="wallet-detail-band">
+      <button className="wallet-back" onClick={() => onNavigate("wallets")}><ArrowLeft size={15} /> My wallets</button>
+      <div className="wallet-detail-band-main">
+        <EditableIcon name={selected.name} value={selected.icon} theme={state.theme} onSave={value => onSaveIcon(selected.id, value)} />
+        <div>
+          <div className="wallet-band-title"><h2>{selected.name}</h2><span>{networkName}</span>{!canSign && <span>View only</span>}</div>
+          <div className="wallet-band-address">
+            <code>{state.hideBalances ? "••••••••••••" : selected.address}</code>
+            <button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button>
+          </div>
+          <div className="wallet-band-balance"><small>Available balance</small><strong>{displayBalance(selected.id)}</strong></div>
+        </div>
+        <div className="wallet-band-actions">
+          {canSign && readable && <button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button>}
+          {readable && <button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button>}
+          {canSign && net && account && !account.info.validatorName &&
+            <button onClick={() => onNavigate("vote")}><Vote size={16} />{account.info.vote.length ? "Change Vote" : "Start voting"}</button>}
+          {readable && <button aria-label="More wallet actions" aria-expanded={showMore} aria-controls="wallet-actions"
+            onClick={() => setShowMore(value => !value)}>More <ChevronDown size={15} /></button>}
+          <div className="wallet-edit-actions">
+            {offered.has(selected.id) && <button onClick={() => onShowPhrase(selected)} title="Show recovery phrase" aria-label="Show recovery phrase"><FileKey size={17} /></button>}
+            <button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button>
+            <button onClick={() => onDelete(selected)} title="Delete this wallet" aria-label="Delete this wallet"><Trash2 size={17} /></button>
+          </div>
+        </div>
+      </div>
+      {readable && <div className="wallet-actions" id="wallet-actions" hidden={!showMore}>
+        {canSign && <>
+          <button onClick={() => onNavigate("locks")}><Lock size={16} /> Locks</button>
+          <button onClick={() => onNavigate("swap")}><ArrowLeftRight size={16} /> Swap</button>
+          <button onClick={() => onNavigate("keys")}><KeyRound size={16} /> Account keys</button>
+        </>}
+        <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>
+        <button onClick={() => onNavigate("validatorProfile")}><IdCard size={16} /> Validator profile</button>
+        {isValidator && <button onClick={() => onNavigate("validatorDashboard")}><Gauge size={16} /> Validator dashboard</button>}
+        {canSign && <button type="button" aria-disabled="true" aria-describedby={proposalReason}><Megaphone size={16} /> Proposal</button>}
+        {canSign && <button className="wallet-burn" onClick={() => onNavigate("burn")}><Flame size={16} /> Burn</button>}
+        {canSign && <small className="wallet-action-note" id={proposalReason}>Validator proposals are made in the validator portal.</small>}
+      </div>}
+    </div>
+    <div className="wallet-detail-body"><div className="wallet-detail-primary">
+      <nav className="wallet-tabs" aria-label="Wallet sections">
+        {(["activity", "governance", "assets"] as const).map(item => {
+          const Icon = item === "activity" ? Activity : item === "governance" ? Vote : Layers3;
+          return <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => item === "assets" ? onNavigate("assets") : setTab(item)}>
+            <Icon size={16} aria-hidden="true" />{walletTabLabel(item, selected.kind)}
+          </button>;
+        })}
+      </nav>
+      <div className="wallet-tab-content" key={tab}>
+        {tab === "activity" && (pageProps ? <WalletActivity {...pageProps} embedded calendar={calendar} /> : <p>Connect to read history.</p>)}
+        {tab === "governance" && <section className="wallet-vote">
+          <div className="panel-head"><h2>This wallet's vote</h2>
+            <button className="text-link" onClick={() => onNavigate("governance")}>Open Validators <ArrowRight size={14} /></button>
+          </div>
+          {selected.kind !== "phrase" && <p>A tracked wallet cannot vote.</p>}
+          {account ? <WalletVoteSplit entries={account.info.vote} />
+            : <p>{data ? "Select a wallet that can be read on this network." : "Connect to read this wallet's vote."}</p>}
+        </section>}
+      </div>
+      <div className="wallet-detail-meta">
+        <div><span>TYPE</span><strong>{KIND_LABEL[selected.kind]}</strong></div>
+        <div><span>CREATED</span><strong><time dateTime={selected.createdAt} title={calendarTooltip(selected.createdAt, calendar, "date")}>{formatCalendarDate(selected.createdAt, calendar)}</time></strong></div>
+        <div><span>NETWORK</span><strong>{networkName}</strong></div>
+      </div>
+    </div>
+    {state.profiles.length > 1 && <aside className="wallet-detail-side" aria-label="Your wallets">
+      {state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}>
+        <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><strong>{profile.name}</strong>
+      </button>)}
+      <button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button>
+    </aside>}
+    </div>
   </div>;
-  return <div className="wallet-index-view"><section className="wallet-greeting"><span className="profile-preview-avatar">{initials(state.profileName)}</span><div><h2>Hello, {state.profileName}.</h2><p>Total balance <strong>{displayBalance()}</strong></p></div><div className="wallet-greeting-actions"><button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button></div></section><section className="wallet-index-card"><div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>{state.profiles.length ? <div className="wallet-card-grid">{state.profiles.map(profile => <button key={profile.id} className="wallet-card" onClick={() => { onSelect(profile.id); setView("detail"); setTab("activity"); }}><span className="wallet-avatar large">{initials(profile.name)}</span><span className="wallet-card-copy"><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small><em>{displayBalance(profile.id)}</em></span><ChevronRight size={18} /></button>)}</div> : <div className="wallet-card-empty"><span className="wallet-avatar large"><Wallet2 size={22} /></span><div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div></div>}</section></div>;
+  return <div className="wallet-index-view">
+    <section className="wallet-greeting">
+      <Avatar avatarId={state.avatarId} name={state.profileName} hideName={state.hideName} />
+      <div>
+        <h2>{state.hideName ? "Welcome back" : `Hello, ${state.profileName}.`}</h2>
+        <p>Total balance <strong>{displayBalance()}</strong></p>
+      </div>
+      <div className="wallet-greeting-actions">
+        <button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button>
+        <button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button>
+      </div>
+    </section>
+    <section className="wallet-index-card">
+      <div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>
+      {state.profiles.length ? <div className="wallet-card-grid">
+        {state.profiles.map(wallet => <div key={wallet.id} className="wallet-card-item">
+          <EditableIcon name={wallet.name} value={wallet.icon} theme={state.theme} onSave={value => onSaveIcon(wallet.id, value)} />
+          <button className="wallet-card" onClick={() => onSelect(wallet.id)}>
+            <span className="wallet-card-copy">
+              <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small><em>{displayBalance(wallet.id)}</em>
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        </div>)}
+      </div> : <div className="wallet-card-empty">
+        <span className="wallet-avatar large"><Wallet2 size={22} /></span>
+        <div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div>
+      </div>}
+    </section>
+  </div>;
+}
+
+function WalletOffline({ children }: { children: React.ReactNode }) {
+  return <section className="simple-empty-page">
+    <span className="simple-empty-icon"><WifiOff size={26} aria-hidden="true" /></span>
+    <h2>Waiting for your network</h2>
+    <p>{children}</p>
+  </section>;
 }
 
 function Assets() {
@@ -1399,12 +1619,6 @@ function SendOffline({ selected, onSetup }: { selected: Profile | null; onSetup:
 
 function Receive({ selected, onSetup }: { selected: Profile | null; onSetup: (step?: SetupStep) => void }) {
   return <section className="simple-empty-page receive-simple"><span className="simple-empty-icon"><ArrowDownLeft size={27} /></span><h2>Receive address unavailable</h2><p>Connect to verify the saved address against the network.</p>{!selected && <button className="button button-secondary" onClick={() => onSetup()}>Add wallet</button>}</section>;
-}
-
-function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { contacts: Contact[]; privateMode: boolean; onAdd: () => void; onEdit: (contact: Contact) => void; onDelete: (contact: Contact) => void; onCopy: (value: string, label?: string) => void }) {
-  const [query, setQuery] = useState("");
-  const matches = contacts.filter(contact => `${contact.name} ${contact.address} ${contact.note}`.toLowerCase().includes(query.toLowerCase()));
-  return <section className="contact-index"><div className="contact-index-head"><h2>Address book <span className="count-badge">{contacts.length}</span></h2><span className="eyebrow">SAVED ON THIS DEVICE</span></div>{contacts.length > 0 && <label className="search-field contact-search"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search contacts" aria-label="Search contacts" /></label>}{matches.length ? <div className="contact-card-grid">{matches.map(contact => <article className="contact-card" key={contact.id}><span className="contact-avatar">{initials(contact.name)}</span><div className="contact-card-main"><strong>{contact.name}</strong><code title={privateMode ? "Hidden in privacy mode" : undefined}>{privateMode ? "••••••••••••" : contact.address}</code>{contact.note && <small>{contact.note}</small>}</div><div className="contact-card-actions"><button className="icon-button" onClick={() => onCopy(contact.address, "Address reference copied")} title="Copy reference" aria-label={`Copy ${contact.name} address reference`}><Copy size={15} /></button><button className="icon-button" onClick={() => onEdit(contact)} title="Edit contact" aria-label={`Edit ${contact.name}`}><Settings2 size={15} /></button><button className="icon-button" onClick={() => onDelete(contact)} title="Remove contact" aria-label={`Remove ${contact.name}`}><Trash2 size={15} /></button></div></article>)}</div> : <div className="contact-empty-card"><span className="contact-empty-mark"><Users size={23} /></span><div><strong>{query ? "No matching contacts" : "Create a contact"}</strong><p>{query ? "Try another name or address reference." : "Save names and address references for future transfers."}</p>{!query && <button className="text-link" onClick={onAdd}>Add your first contact <ArrowRight size={14} /></button>}</div></div>}</section>;
 }
 
 const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
@@ -1427,7 +1641,54 @@ const DEVICE_RESETS: Readonly<Record<DeviceSetting, SettingReset>> = {
   devMode: { label: "Dev mode", value: "Off" },
   lockMinutes: { label: "Lock profile after", value: LOCK_CHOICES[DEFAULT_LOCK_MINUTES] },
   calendar: { label: "Calendar", value: "ISO" },
+  contactLayout: { label: "Contacts layout", value: "Grid" },
 };
+
+function PersonalProfile({ state, onChange, onAppearance, onSwitchProfile }: {
+  state: WalletView;
+  onChange: (updater: (current: WalletView) => WalletView) => void;
+  onAppearance: () => void;
+  onSwitchProfile: () => void;
+}) {
+  const [profileDraft, setProfileDraft] = useState(state.profileName);
+  useEffect(() => setProfileDraft(state.profileName), [state.profileName]);
+  function saveProfile(event: FormEvent) {
+    event.preventDefault();
+    const name = profileDraft.trim();
+    if (!name || name.length > 80) return;
+    onChange(current => ({ ...current, profileName: name }));
+  }
+  return <section className="panel personal-profile" aria-labelledby="profile-title">
+    <div className="profile-cover" aria-hidden="true" />
+    <div className="personal-identity">
+      <Avatar avatarId={state.avatarId} name={state.profileName} hideName={state.hideName} />
+      <h2 id="profile-title">{state.profileName}</h2>
+      <button className="text-link" onClick={onSwitchProfile}><Users size={16} /> Switch profile</button>
+    </div>
+    {state.hideName ? <p className="profile-name-hidden">Turn off Hide name in the profile menu to edit your name.</p>
+      : <form className="profile-edit" onSubmit={saveProfile}>
+      <label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(event.target.value)} /></label>
+      <button className="button button-secondary" disabled={!profileDraft.trim() || profileDraft.trim() === state.profileName} type="submit">Save</button>
+    </form>}
+    <div className="personal-appearance">
+      <div><h3>Appearance</h3><p>{backgroundName(state.backgroundId)} background</p></div>
+      <button className="button button-secondary" onClick={onAppearance}><Palette size={16} /> Customize</button>
+    </div>
+    {state.backgroundId !== "plain" && <BackgroundMotionToggle value={state.backgroundMotion} onChange={backgroundMotion => onChange(current => ({ ...current, backgroundMotion }))} />}
+  </section>;
+}
+
+function PrivacySwitches({ state, onChange }: {
+  state: WalletView;
+  onChange: (updater: (current: WalletView) => WalletView) => void;
+}) {
+  return <>{(["hideName", "hideBalances"] as const).map(key =>
+    <button key={key} type="button" role="switch" className="setting-row privacy-switch"
+      aria-checked={state[key]} onClick={() => onChange(current => ({ ...current, [key]: !current[key] }))}>
+      <strong>{key === "hideName" ? "Hide name" : "Hide balances"}</strong>
+      <span className={`toggle${state[key] ? " on" : ""}`} aria-hidden="true"><span /></span>
+    </button>)}</>;
+}
 
 function Settings({
   profileId,
@@ -1443,23 +1704,20 @@ function Settings({
   onClearSettings,
   onDeleteAll,
   onReset,
-  onSwitchProfile,
-  onAppearance,
   onChangeNetwork,
-  networkText,
+  networkLabel,
   localDataFocus,
   onLocalDataFocused,
   wallets,
 }: {
   onChangeNetwork: () => void;
-  networkText: string;
+  networkLabel: string;
   profileId: string;
   state: WalletView;
   lockMinutes: LockMinutes;
   onLockMinutes: (minutes: LockMinutes) => void;
   calendar: CalendarMode;
   onCalendar: (mode: CalendarMode) => void;
-  onAppearance: () => void;
   onChange: (updater: (current: WalletView) => WalletView) => void;
   onChangePassword: () => void;
   onLockProfile: () => void;
@@ -1467,18 +1725,15 @@ function Settings({
   onClearSettings: () => void;
   onDeleteAll: () => void;
   onReset: () => void;
-  onSwitchProfile: () => void;
   localDataFocus: boolean;
   onLocalDataFocused: () => void;
   wallets: Omit<SettingsWalletsProps, "wallets" | "offered">;
 }) {
-  const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
   const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | UpdateStatus>("idle");
   const [downloadsFailure, setDownloadsFailure] = useState("");
   const offered = usePhraseOffer(profileId, state.profiles);
   const lockId = useId();
   const localDataHeading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => setProfileDraft(state.profileName ?? ""), [state.profileName]);
   useEffect(() => {
     if (!localDataFocus) return;
     localDataHeading.current?.focus();
@@ -1488,29 +1743,91 @@ function Settings({
     setUpdateCheck("checking");
     setUpdateCheck(await checkForUpdate());
   }
-  function saveProfile(event: FormEvent) {
-    event.preventDefault();
-    const name = profileDraft.trim();
-    if (!name || name.length > 80) return;
-    onChange(current => ({ ...current, profileName: name }));
-  }
+  const availability = notLiveNote();
+  const relay = state.network.relay.replace(/^https?:\/\//, "").replace(/\/api$/, "");
   return <div className="settings-grid">
-    <section className="panel settings-panel"><div className="panel-head"><h2>Profile</h2><button className="text-link" onClick={onSwitchProfile}>Switch profile <ArrowRight size={14} /></button></div><form className="profile-edit" onSubmit={saveProfile}><label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(event.target.value)} /></label><button className="button button-secondary" disabled={!profileDraft.trim() || profileDraft.trim() === state.profileName} type="submit">Save</button></form></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>Appearance</h2></div><div className="profile-appearance-row"><Avatar avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>{backgroundName(state.backgroundId)} background</small></span><button className="button button-secondary" onClick={onAppearance}>Customize</button></div>{state.backgroundId !== "plain" && <BackgroundMotionToggle value={state.backgroundMotion} onChange={backgroundMotion => onChange(current => ({ ...current, backgroundMotion }))} />}</section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>Network</h2><button className="text-link" onClick={onChangeNetwork}>Select network <ArrowRight size={14} /></button></div><p className="settings-copy">{networkText}</p></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>Display & privacy</h2></div><div className="setting-row"><strong>Theme</strong><div className="segmented theme-choice" role="group" aria-label="Appearance"><button className={state.theme === "light" ? "selected" : ""} aria-pressed={state.theme === "light"} onClick={() => onChange(current => ({ ...current, theme: "light" }))}>Light</button><button className={state.theme === "dark" ? "selected" : ""} aria-pressed={state.theme === "dark"} onClick={() => onChange(current => ({ ...current, theme: "dark" }))}>Dark</button></div></div><div className="setting-row"><strong>Privacy mode</strong><button className={`toggle ${state.hideBalances ? "on" : ""}`} role="switch" aria-checked={state.hideBalances} aria-label="Privacy mode" onClick={() => onChange(current => ({ ...current, hideBalances: !current.hideBalances }))}><span /></button></div><div className="setting-row"><strong>Calendar</strong><div className="segmented" role="group" aria-label="Calendar"><button type="button" className={calendar === "iso" ? "selected" : ""} aria-pressed={calendar === "iso"} onClick={() => onCalendar("iso")}>ISO</button><button type="button" className={calendar === "ifc" ? "selected" : ""} aria-pressed={calendar === "ifc"} onClick={() => onCalendar("ifc")}>IFC</button></div></div></section>
-    <section className="panel settings-panel" aria-labelledby="settings-security"><div className="panel-head"><h2 id="settings-security">Security</h2></div>
-      <div className="setting-row"><span className="setting-label"><strong id={`${lockId}-label`}>Lock profile after</strong><small id={`${lockId}-hint`}>After this long without a click or key press, the profile vault and all open wallet keys lock, any wallet creation or phrase reveal closes, and you return to the unlock screen. Applies to every profile on this device.</small></span>
+    <section className="panel settings-panel settings-display" aria-labelledby="settings-display">
+      <div className="panel-head"><h2 id="settings-display"><Settings2 aria-hidden="true" size={19} /> Display &amp; privacy</h2></div>
+      <div className="setting-row">
+        <strong>Theme</strong>
+        <div className="segmented" role="group" aria-label="Appearance">
+          <button className={state.theme === "light" ? "selected" : ""} aria-pressed={state.theme === "light"} onClick={() => onChange(current => ({ ...current, theme: "light" }))}><Sun size={15} /> Light</button>
+          <button className={state.theme === "dark" ? "selected" : ""} aria-pressed={state.theme === "dark"} onClick={() => onChange(current => ({ ...current, theme: "dark" }))}><Moon size={15} /> Dark</button>
+        </div>
+      </div>
+      <div className="setting-row">
+        <strong>Calendar</strong>
+        <div className="segmented" role="group" aria-label="Calendar">
+          <button type="button" className={calendar === "iso" ? "selected" : ""} aria-pressed={calendar === "iso"} onClick={() => onCalendar("iso")}>ISO</button>
+          <button type="button" className={calendar === "ifc" ? "selected" : ""} aria-pressed={calendar === "ifc"} onClick={() => onCalendar("ifc")}>IFC</button>
+        </div>
+      </div>
+      <PrivacySwitches state={state} onChange={onChange} />
+    </section>
+
+    <section className="panel settings-panel settings-security" aria-labelledby="settings-security">
+      <div className="panel-head"><h2 id="settings-security"><ShieldCheck aria-hidden="true" size={19} /> Security</h2></div>
+      <div className="setting-row">
+        <strong id={`${lockId}-label`}>Lock profile after</strong>
         <select value={lockMinutes} aria-labelledby={`${lockId}-label`} aria-describedby={`${lockId}-hint`} onChange={event => { const minutes = parseLockMinutes(event.target.value); if (minutes) onLockMinutes(minutes); }}>
           {LOCK_MINUTES.map(minutes => <option key={minutes} value={minutes}>{LOCK_CHOICES[minutes]}</option>)}
-        </select></div>
+        </select>
+      </div>
+      <p className="settings-copy" id={`${lockId}-hint`}>After this long without a click or key press, the profile vault and all open wallet keys lock, any wallet creation or phrase reveal closes, and you return to the unlock screen. Applies to every profile on this device.</p>
       <div className="data-actions">
         <button type="button" className="button button-secondary" onClick={onChangePassword}><KeyRound size={16} /> Change profile password</button>
         <button type="button" className="button button-secondary" onClick={onLockProfile}><Lock size={16} /> Lock profile</button>
       </div>
-      <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2 ref={localDataHeading} tabIndex={-1}>Local data</h2></div><p className="settings-copy">Profile metadata and wallet recovery phrases are encrypted on this device under your profile password. Exporting metadata requires your profile password and saves an unencrypted JSON copy of this profile’s wallet references and contacts (no keystores or recovery phrases).</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export metadata</button><button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button><button className="button button-ghost danger-text" disabled={!state.profiles.length} onClick={onDeleteAll}><Trash2 size={16} /> Delete all wallets</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
-    <section className="panel settings-panel" aria-labelledby="settings-about"><div className="panel-head"><h2 id="settings-about">About</h2></div><div className="setting-row"><strong>IceRoot Wallet</strong><span className="settings-version">Version {APP_VERSION}</span></div><div className="data-actions"><button type="button" className="button button-secondary" disabled={updateCheck === "checking"} onClick={() => { void runUpdateCheck(); }}>{updateCheck === "checking" ? "Checking…" : "Check for updates"}</button>{canOpenPages() && <button type="button" className="button button-ghost" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Downloads ↗</button>}</div>{downloadsFailure && <p className="settings-copy" role="alert">{downloadsFailure}</p>}{updateCheck !== "idle" && updateCheck !== "checking" && <p className="settings-copy" role="status">{updateCheck.state === "current" ? `You're up to date (v${APP_VERSION}).` : updateCheck.state === "available" ? <>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button></> : "Could not check for updates right now."}</p>}</section>
+    </section>
+
+    <section className="panel settings-panel settings-network" aria-labelledby="settings-network">
+      <div className="panel-head">
+        <h2 id="settings-network"><Globe2 aria-hidden="true" size={19} /> Network</h2>
+        <button className="text-link" onClick={onChangeNetwork}>Select network <ArrowRight size={15} /></button>
+      </div>
+      <div className="setting-row">
+        <span className="setting-label"><strong>Current network</strong>{availability && <small>{availability}</small>}</span>
+        <span className="settings-badge">{networkLabel}</span>
+      </div>
+      <div className="setting-row"><strong>Relay</strong><code>{relay}</code></div>
+      <details className="settings-states">
+        <summary><span className="setting-label"><strong>Connection states</strong><small>What each connection status in the top bar means.</small></span><ChevronDown size={17} aria-hidden="true" /></summary>
+        <ConnectionStatesGuide />
+      </details>
+    </section>
+
+    <section className="panel settings-panel settings-local" aria-labelledby="settings-local">
+      <div className="panel-head"><h2 id="settings-local" ref={localDataHeading} tabIndex={-1}><Server aria-hidden="true" size={19} /> Local data</h2></div>
+      <div className="settings-data-groups">
+        <div>
+          <h3>Export &amp; preferences</h3>
+          <p className="settings-copy">Your profile password encrypts metadata and recovery phrases on this device. Enter it to export an unencrypted JSON file of this profile’s wallet references and contacts. Keystores and recovery phrases stay private.</p>
+          <div className="data-actions">
+            <button className="button button-secondary" onClick={onExport}><Download size={16} /> Export metadata</button>
+            <button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button>
+          </div>
+        </div>
+        <div className="settings-delete">
+          <h3>Remove local data</h3>
+          <p className="settings-copy">You can delete the wallets in this profile or clear every profile and its saved keys from this device. Back up your recovery phrases before continuing.</p>
+          <div className="data-actions">
+            <button className="button button-ghost danger-text" disabled={!state.profiles.length} onClick={onDeleteAll}><Trash2 size={16} /> Delete all wallets</button>
+            <button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section className="panel settings-panel settings-about" aria-labelledby="settings-about">
+      <div className="panel-head"><h2 id="settings-about"><CircleHelp aria-hidden="true" size={19} /> About</h2></div>
+      <div className="settings-version"><strong>IceRoot Wallet</strong><span>Version {APP_VERSION}</span></div>
+      <div className="data-actions">
+        <button type="button" className="button button-secondary" disabled={updateCheck === "checking"} onClick={() => { void runUpdateCheck(); }}>{updateCheck === "checking" ? "Checking…" : "Check for updates"}</button>
+        {canOpenPages() && <button type="button" className="button button-ghost" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Downloads ↗</button>}
+      </div>
+      {downloadsFailure && <p className="settings-copy" role="alert">{downloadsFailure}</p>}
+      {updateCheck !== "idle" && updateCheck !== "checking" && <p className="settings-copy" role="status">{updateCheck.state === "current" ? `You're up to date (v${APP_VERSION}).` : updateCheck.state === "available" ? <>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button></> : "Could not check for updates right now."}</p>}
+    </section>
     <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
 }

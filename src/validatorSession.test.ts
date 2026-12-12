@@ -296,6 +296,7 @@ describe("resignation", () => {
     await session.prepareResignation(kind);
     expect(session.view.stage).toBe("review");
     expect(session.view.review?.operation).toBe(kind);
+    if (kind !== "revoke") expect(session.view.review?.rows[0]?.note).toContain("keeps forging until another validator replaces it");
     expect(session.view.review?.fee).toBe("0");
     expect(session.view.review?.balanceAfter).toBe("1000");
     expect(log).not.toContain("id_draft_sign");

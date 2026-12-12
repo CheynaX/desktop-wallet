@@ -4,19 +4,23 @@
 // wallet's own review and signing. The plugin makes the keys' proofs and the signer; this page never sees a key.
 
 import { useState } from "react";
+import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
+import "./account-keys.css";
 import { keyRotateRequest, multisigRequest, secondKeyRequest } from "./assetOps";
 import { readAccountRecord, type AccountRecord, type AuthState } from "./chainReads";
 import { pqErrorText, pqKeyFor } from "./pqKeys";
-import { Confirm, Facts, Loading, Memo, Note, RequestFlow, Section, useChain, type DataProps } from "./requestKit";
+import { Confirm, Facts, Loading, Memo, Note, RequestFlow, useChain, type DataProps } from "./requestKit";
 import type { WalletReference } from "./storage";
 
 export const stateWords = (record: Pick<AccountRecord, "authentication">): string => {
   const { state, threshold, members } = record.authentication;
   switch (state) {
     case "none": return "One key: the key of this wallet. This account has not sent a transaction yet.";
-    case "key": return "One key signs this account.";
-    case "key_and_second": return "Two keys: BOTH are needed for every transaction.";
-    case "multisig": return `Multisig: ${threshold} of ${members.length} keys are needed for every transaction.`;
+    case "key": return "One key authorizes transactions from this account.";
+    case "key_and_second": return "Every transaction needs both the account key and the second key.";
+    case "multisig": return threshold === undefined || !members.length
+      ? "The network did not return the full signing requirements."
+      : `Each transaction needs signatures from ${threshold} of the ${members.length} members.`;
   }
 };
 
@@ -67,41 +71,69 @@ function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => vo
     } catch (reason) { setSigning(pqErrorText(reason, "The keys held do not sign this account. Unlock the wallets that hold them.")); } finally { setBusy(false); }
   }
 
-  return <div className="operation-asset-panels">
-    <Section title="Account keys" aside={<span>{props.walletName}</span>}>
-      {!data && <Loading error={error} />}
-      {data && <>
-        <Facts label="How this account is signed" rows={[
-          { label: "Account", value: wallet.address, mono: true },
-          { label: "Signed by", value: stateWords(data) },
-          ...(data.authentication.keyId ? [{ label: "Key id", value: data.authentication.keyId, mono: true }] : []),
-          ...(data.authentication.secondKeyId ? [{ label: "Second key id", value: data.authentication.secondKeyId, mono: true }] : []),
-          ...data.authentication.members.map(member => ({ label: `Member ${member.member + 1}`, value: member.keyId, mono: true })),
-        ]} />
-        {state !== "none" && state !== undefined && <>
-          <Note>Sending from this account needs the keys named above. If they are not all in this wallet, unlock the other wallets that hold them, then use the keys.</Note>
-          <div className="flow-actions"><button className="button button-secondary" disabled={busy || !anyOpen} onClick={() => void useKeys()}>Sign with the keys held</button></div>
-          {signing && <p role="status">{signing}</p>}
+  return <div className="key-workspace">
+    <div className="key-overview">
+      <section className="panel">
+        <div className="panel-head key-summary">
+          <span className="key-emblem" aria-hidden="true"><KeyRound size={23} /></span>
+          <h2>{state === "multisig" ? "Multisig signing" : state === "key_and_second" ? "Two-key signing" : state ? "Single-key signing" : "Signing details"}</h2>
+          <span className="key-wallet">{props.walletName}</span>
+        </div>
+        {!data && <Loading error={error} />}
+        {data && <>
+          <p>{stateWords(data)}</p>
+          <Facts label="How this account is signed" rows={[
+            { label: "Account", value: wallet.address, mono: true },
+            ...(data.authentication.keyId ? [{ label: "Key ID", value: data.authentication.keyId, mono: true }] : []),
+            ...(data.authentication.secondKeyId ? [{ label: "Second key ID", value: data.authentication.secondKeyId, mono: true }] : []),
+            ...data.authentication.members.map(member => ({ label: `Member ${member.member + 1}`, value: member.keyId, mono: true })),
+          ]} />
+          {state !== "none" && state !== undefined && <>
+            <div className="key-use">
+              <p id="key-use-help">Unlock the wallets that hold these keys. You can use them to sign until the wallet locks.</p>
+              <button className="button button-secondary" disabled={busy || !anyOpen} aria-describedby="key-use-help"
+                onClick={() => void useKeys()}>Sign with the keys held</button>
+            </div>
+            {signing && <p role="status">{signing}</p>}
+          </>}
         </>}
-      </>}
-    </Section>
-    <Section title="Other wallets of this profile">
-      {others.length === 0 && <p>This is the only wallet that can sign. A second key, a new key or a multisig member is another wallet: add one under Wallets first.</p>}
-      {others.length > 0 && <ul className="operation-assets">{others.map(({ wallet: item, open }) => <li key={item.id}>
-        <div><strong>{item.name}</strong><code>{item.address}</code>{notes[item.id] && <small role="alert">{notes[item.id]}</small>}</div>
-        {open ? <span>Unlocked</span> : <button className="button button-secondary" disabled={busy} aria-label={`Unlock ${item.name}`} onClick={() => void unlock(item)}>Unlock</button>}
-      </li>)}</ul>}
-    </Section>
-    {data && <Section title="Change who signs">
-      <Note>These change who can move the funds of this account. Read what each one means in its review. Keep every key's wallet and recovery words: with too few keys, the funds can never be moved.</Note>
-      <div className="flow-actions">
-        {(state === "none" || state === "key") && <button className="button button-secondary" onClick={() => onView({ kind: "second" })}>Add a second key</button>}
-        {state !== "multisig" && <button className="button button-secondary" onClick={() => onView({ kind: "rotate", target: "account" })}>Replace the account key</button>}
-        {state === "key_and_second" && <button className="button button-secondary" onClick={() => onView({ kind: "rotate", target: "second" })}>Replace the second key</button>}
-        <button className="button button-secondary" onClick={() => onView({ kind: "multisig" })}>{state === "multisig" ? "Register the members again" : "Make this account multisig"}</button>
+      </section>
+      <section className="panel">
+        <div className="panel-head"><h2><WalletMinimal size={19} aria-hidden="true" />Other signing wallets</h2>
+          <span className="key-wallet">{others.length}</span>
+        </div>
+        {others.length === 0 && <p>Need another key? Create or import a signing wallet under <strong>Wallets</strong> to add a second key, replace a key or set up multisig.</p>}
+        {others.length > 0 && <ul className="operation-assets">{others.map(({ wallet: item, open }) => <li key={item.id}>
+          <div><strong>{item.name}</strong><code>{item.address}</code>{notes[item.id] && <small role="alert">{notes[item.id]}</small>}</div>
+          {open ? <span>Unlocked</span> : <button className="button button-secondary" disabled={busy} aria-label={`Unlock ${item.name}`} onClick={() => void unlock(item)}>Unlock</button>}
+        </li>)}</ul>}
+      </section>
+    </div>
+    {data && <section className="panel key-changes">
+      <div className="panel-head"><h2><ShieldCheck size={19} aria-hidden="true" />Change who signs</h2></div>
+      <div className="key-methods">
+        {(state === "none" || state === "key") && <KeyAction icon={KeySquare} label="Add a second key"
+          hint="Require both keys for every transaction." onClick={() => onView({ kind: "second" })} />}
+        {state !== "multisig" && <KeyAction icon={RefreshCw} label="Replace the account key"
+          hint="Use another wallet’s key for this account." onClick={() => onView({ kind: "rotate", target: "account" })} />}
+        {state === "key_and_second" && <KeyAction icon={RefreshCw} label="Replace the second key"
+          hint="Keep the account key and change the other key." onClick={() => onView({ kind: "rotate", target: "second" })} />}
+        <KeyAction icon={Users} label={state === "multisig" ? "Register the members again" : "Make this account multisig"}
+          hint="Choose the members and how many must sign." onClick={() => onView({ kind: "multisig" })} />
       </div>
-    </Section>}
+      <div className="key-caution"><ShieldAlert size={18} aria-hidden="true" />
+        <p><strong>Keep the recovery words for every signing wallet.</strong> Review who can move your funds before you sign. Losing too many keys can permanently lock your funds.</p>
+      </div>
+    </section>}
   </div>;
+}
+
+function KeyAction({ icon: Icon, label, hint, onClick }: { icon: LucideIcon; label: string; hint: string; onClick: () => void }) {
+  return <button type="button" aria-label={label} onClick={onClick}>
+    <Icon size={18} aria-hidden="true" />
+    <span><strong>{label}</strong><small>{hint}</small></span>
+    <ChevronRight size={17} aria-hidden="true" />
+  </button>;
 }
 
 /** The other wallets whose key is open, to choose one. */
@@ -127,7 +159,7 @@ function SecondKeyFlow(props: DataProps) {
   const [memo, setMemo] = useState("");
   return <RequestFlow {...props} title="Add a second key" form={{ chosen, understood, memo }} ready={!!wallet && understood}
     make={() => { const key = wallet && pqKeyFor(wallet.id); if (!wallet || !key) throw new Error("Unlock the wallet that holds the second key."); return secondKeyRequest(props.operations.platform, key.handle, wallet, memo); }}>
-    <Note>From the next block on, every transaction of this account needs BOTH this wallet's key and the second key. If you lose either one, nobody can send from this account any more.</Note>
+    <Note>Starting with the next block, every transaction needs both this wallet’s key and the second key. If you lose either key, no one can move the funds.</Note>
     <WalletChoice label="Wallet that holds the second key" open={open} chosen={chosen} onChoose={setChosen} />
     <Confirm checked={understood} onChange={setUnderstood}>I understand that losing either key locks the funds for good</Confirm>
     <Memo memo={memo} onChange={setMemo} />
@@ -140,7 +172,7 @@ function RotateFlow({ target, ...props }: DataProps & { target: "account" | "sec
   const [memo, setMemo] = useState("");
   return <RequestFlow {...props} title={target === "account" ? "Replace the account key" : "Replace the second key"} form={{ target, chosen, understood, memo }} ready={!!wallet && understood}
     make={() => { const key = wallet && pqKeyFor(wallet.id); if (!wallet || !key) throw new Error("Unlock the wallet that holds the new key."); return keyRotateRequest(props.operations.platform, target, key.handle, wallet, memo); }}>
-    <Note>The old key stops working for this account at once. Only the new key signs from the next block on, and this account keeps its address. If you lose the new key, nobody can send from this account any more.</Note>
+    <Note>Your address stays the same. The old key stops working as soon as the change takes effect. Starting with the next block, you need the new key to sign. If you lose it, no one can move the funds.</Note>
     <WalletChoice label="Wallet that holds the new key" open={open} chosen={chosen} onChoose={setChosen} />
     <Confirm checked={understood} onChange={setUnderstood}>I understand that the old key stops working and the new key must be kept</Confirm>
     <Memo memo={memo} onChange={setMemo} />
@@ -158,7 +190,7 @@ function MultisigFlow(props: DataProps) {
   const need = Math.min(Math.max(threshold, 1), Math.max(members.length, 1));
   return <RequestFlow {...props} title="Make this account multisig" form={{ picked, need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
     make={() => multisigRequest(props.operations.platform, need, members.map(item => ({ name: item.name, address: item.address, publicKey: item.publicKey! })), memo)}>
-    <Note>After this, a transaction of this account needs a number of the member keys to sign together. Choose 2 to 5 wallets as members and how many must sign. If fewer than that many keys are kept, the funds can never be moved. Members are wallets of this profile; a key held by someone else is not offered here.</Note>
+    <Note>Choose 2 to 5 wallets from this profile and decide how many must sign each transaction. You can only select keys held in this profile. If you lose access to too many keys to reach that number, the funds are permanently locked.</Note>
     <ul className="operation-assets">{candidates.map(item => <li key={item.id}>
       <label className="operation-choice"><input type="checkbox" aria-label={`Member ${item.name}`} checked={picked.includes(item.id)} onChange={event => setPicked(before => event.target.checked ? [...before, item.id] : before.filter(id => id !== item.id))} /><span><strong>{item.name}</strong> <code>{item.address}</code></span></label>
     </li>)}</ul>

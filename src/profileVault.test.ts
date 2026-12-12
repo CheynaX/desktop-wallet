@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { anyOpen } from "./keys";
 import { PqError, lockSettled } from "./pqKeys";
-import { PIN_NOT_CHANGED, type ProfileIndex, type UserProfile } from "./storage";
+import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
+import { parseUnlockedProfile, PIN_NOT_CHANGED, type ProfileIndex, type UserProfile } from "./storage";
 
 const tauriMocks = vi.hoisted(() => ({
   isTauri: vi.fn(() => true),
@@ -336,6 +337,29 @@ describe("profileVault in browser preview mode (!isTauri)", () => {
     tauriMocks.isTauri.mockReturnValue(false);
   });
 
+  test("wallet and contact icons, legacy badge and hidden name survive a lock without changing the public avatar", async () => {
+    const profile = sampleProfile({ avatarId: "avatar-12", wallets: [
+      { id: "held", name: "Main", kind: "phrase", address: "dMain", createdAt: "2026-01-01", index: 0 },
+      { id: "watch", name: "Tracked", kind: "watch", address: "dWatch", createdAt: "2026-01-01" },
+    ] });
+    await createProfileVault(profile, "preview-password-123");
+    const wallets = profile.wallets.map(wallet => ({ ...wallet, icon: wallet.kind === "phrase" ? "tree-pine" : "T1" }));
+    const contacts = ["avatar-24", "heart", "01"].map((icon, i) => ({
+      id: `contact-${i}`, name: `Contact ${i}`, address: `dContact${i}`, note: "", icon,
+    }));
+    const changed = { ...profile, badge: "AM", hideName: true, wallets, contacts };
+    await saveUnlockedProfile(changed);
+    await lockProfileVault();
+    const [summary] = (await loadProfileIndex()).profiles;
+    expect(summary).toMatchObject({ name: profile.name, avatarId: profile.avatarId, hideName: true });
+    for (const key of ["badge", "wallets", "contacts"]) expect(summary).not.toHaveProperty(key);
+    expect((await unlockProfileVault(profile.id, "preview-password-123")).profile).toStrictEqual(changed);
+    await saveUnlockedProfile(profile);
+    await lockProfileVault();
+    expect((await loadProfileIndex()).profiles[0]).not.toHaveProperty("hideName");
+    expect((await unlockProfileVault(profile.id, "preview-password-123")).profile).toStrictEqual(profile);
+  });
+
   test("manages profile lifecycle purely in memory with zero writes to browser storage", async () => {
     const profile = sampleProfile();
     expect(await loadProfileIndex()).toEqual({ version: 3, theme: "dark", profiles: [] });
@@ -392,4 +416,15 @@ describe("profileVault in browser preview mode (!isTauri)", () => {
     expect(window.sessionStorage.length).toBe(0);
     expect(tauriMocks.invoke).not.toHaveBeenCalled();
   });
+});
+
+test("a 0.1.10 unlocked profile is read and saved without any new fields", async () => {
+  const unlocked = { profile: vaultFixture.profile, legacyPasswordWalletIds: [] };
+  expect(parseUnlockedProfile(unlocked)).toStrictEqual(unlocked);
+
+  tauriMocks.invoke.mockImplementation(async cmd => cmd === "profile_unlock" || cmd === "profile_save" ? unlocked : undefined);
+  const loaded = await unlockProfileVault(unlocked.profile.id, "test profile passphrase");
+  expect(loaded).toStrictEqual(unlocked);
+  expect(await saveUnlockedProfile(loaded.profile)).toStrictEqual(unlocked);
+  expect(tauriMocks.invoke).toHaveBeenCalledWith("profile_save", { profile: unlocked.profile });
 });

@@ -185,7 +185,7 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   act(() => newestReader().handlers.onAlerts([incoming(1)]));
   expect(toast()).toBe(`Received: ${words(1)}`);
   expect(entries()).toEqual([`Received${words(1)}`]);
-  // The alert names the chain it was raised on, so the list stays readable across a network switch.
+  // The alert names the chain it was raised on, alongside alerts on the active chain.
   expect(networks()).toEqual([expect.stringMatching(/\S/)]);
   act(() => newestReader().handlers.onAlerts([incoming(2), incoming(3)]));
   expect(toast()).toBe("2 new alerts. See Notifications.");
@@ -197,12 +197,12 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   act(() => newestReader().handlers.onAlerts([{ ...incoming(200), walletId: "gone" }]));
   expect(entries()[0]).toBe(`Received${words(104)}`);
 
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-  expect(await screen.findByText("New alerts appear here.")).toBeTruthy();
+  expect(await screen.findByText("New alerts for this network appear here.")).toBeTruthy();
   expect(entries()).toEqual([]);
 });
 
@@ -243,8 +243,8 @@ test("in privacy mode the list and the toast hold no amount and no address, also
   expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);
   // A toast that arrived in privacy mode stays masked when privacy mode is turned off.
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
-  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Privacy mode" }).getAttribute("aria-checked")).toBe("false"));
+  fireEvent.click(await screen.findByRole("switch", { name: "Hide balances" }));
+  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Hide balances" }).getAttribute("aria-checked")).toBe("false"));
   expect(toast()).toBe(hidden);
   cleanup();
   loadProfile([{ ...tracked(), alerts: RULE }]);
@@ -253,9 +253,9 @@ test("in privacy mode the list and the toast hold no amount and no address, also
   expect(entries()).toEqual([`Received${words(1)}`]);
   expect(toast()).toBe(`Received: ${words(1)}`);
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Hide balances" }));
   // The toast already showing is masked as soon as privacy mode is on.
-  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Privacy mode" }).getAttribute("aria-checked")).toBe("true"));
+  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Hide balances" }).getAttribute("aria-checked")).toBe("true"));
   expect(toast()).toBe(hidden);
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
   await screen.findByRole("heading", { name: "Notifications", level: 1 });
@@ -315,7 +315,7 @@ test("the reader reads history through the connection, is gated on its identity 
   expect(vi.mocked(identityChecked).mock.calls.at(-1)?.[0]).toBe(net);
   expect(vi.mocked(identitySettled).mock.calls.at(-1)?.[0]).toBe(net);
 
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   await screen.findByText("Test profile");
   expect(first.reader.stop).toHaveBeenCalled();

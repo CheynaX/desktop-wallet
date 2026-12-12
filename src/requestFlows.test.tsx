@@ -4,9 +4,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
+import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
-import { testOperationScreen } from "./test/operationScreen";
+import { pin, testOperationScreen } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
 import type { DataProps } from "./requestKit";
 
@@ -36,6 +37,26 @@ function account(details: Record<string, unknown>, fake: Partial<Fake> = {}) {
   return { props, command: base.command };
 }
 
+test.each([["burn", BurnAsset], ["asset-exit", ExitAsset]] as const)("%s respects Hide balances while editing and reviewing", async (kind, Tool) => {
+  const memo = kind === "asset-exit" ? "elsewhere:addr" : "";
+  const { props } = account({ kind, operation: { asset: GOLD.id, amount: "50" }, memo });
+  const { rerender } = render(<Tool {...props} asset={GOLD} />);
+  expect(screen.getByText("Available: 12.05 GOLD.")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "0.5" } });
+  if (memo) fireEvent.change(screen.getByLabelText("Destination (required)"), { target: { value: memo } });
+  rerender(<Tool {...props} asset={GOLD} privateMode />);
+  expect(screen.queryByText(/12\.05/)).toBeNull();
+  expect(screen.getByDisplayValue("0.5")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  const review = within(screen.getByLabelText("What you sign"));
+  expect(review.getByText("Fee").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
+  expect(review.queryByText("ROOT balance after")).toBeNull();
+  expect(review.queryByText("4.999999999999999 ROOT")).toBeNull();
+  rerender(<Tool {...props} asset={GOLD} privateMode={false} />);
+  expect(screen.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
+});
+
 test("burning an asset is reviewed with its fee and the ROOT balance after, then sent", async () => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "50" } });
   render(<BurnAsset {...props} asset={GOLD} />);
@@ -55,10 +76,12 @@ test("burning an asset is reviewed with its fee and the ROOT balance after, then
 
 test("a burn of more than the account holds is refused on the details, before any draft or signature", async () => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "1300" } });
-  render(<BurnAsset {...props} asset={GOLD} />);
+  const { rerender } = render(<BurnAsset {...props} asset={GOLD} />);
   fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "13" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   expect((await screen.findByRole("alert")).textContent).toBe("This account holds 12.05 GOLD, which is less than the 13 GOLD this needs. Nothing was signed.");
+  rerender(<BurnAsset {...props} asset={GOLD} privateMode />);
+  expect(screen.getByRole("alert").textContent).toBe("This account holds •••• GOLD, which is less than the 13 GOLD this needs. Nothing was signed.");
   expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
   expect(command).not.toHaveBeenCalledWith("id_draft_burn_asset", expect.anything());
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
@@ -102,6 +125,8 @@ test("an exit needs its destination before it can be reviewed, and writes it as 
 test("making an asset asks for a name, a symbol and a supply, and names the document problem", async () => {
   const { props } = account({});
   render(<CreateAsset {...props} />);
+  expect(screen.getByText(/Each listed recipient receives their amount at issuance/)).toBeTruthy();
+  expect(screen.getByText(/plus any amount you assign to its own address/)).toBeTruthy();
   const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
   expect(review.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Asset name"), { target: { value: "Gold" } });
@@ -139,6 +164,58 @@ function lockPage(locks: Record<string, unknown>[], detail: Record<string, unkno
   render(<LocksPage {...made.props} />);
   return made;
 }
+
+test("an empty wallet shows one lock inbox with both ways to start a payment", async () => {
+  lockPage([]);
+  expect(await screen.findByRole("heading", { name: "No open locks yet" })).toBeTruthy();
+  expect(screen.queryByText("Locks you made")).toBeNull();
+  expect(screen.getByRole("button", { name: "Lock until a time", description: /can’t take it back/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Lock with a hash", description: /secret/ }));
+  expect(await screen.findByLabelText("Expiry block")).toBeTruthy();
+});
+
+test("private locks obscure amounts in the inbox and the accessible claim label", async () => {
+  const { props } = account({}, { reader: lockReader([wireLock({})]) });
+  const { rerender } = render(<LocksPage {...props} privateMode />);
+  const checkbox = await screen.findByRole("checkbox");
+  expect(checkbox.getAttribute("aria-label")).not.toContain("5 GOLD");
+  expect(screen.queryByText(/5 GOLD|tice1sender/)).toBeNull();
+  rerender(<LocksPage {...props} privateMode={false} />);
+  expect(screen.getByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`)).toBe(checkbox);
+});
+
+test("the swap choices open separate offer forms without signing", async () => {
+  const { props, command } = account({}, { reader: lockReader([]) });
+  render(<SwapPage {...props} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  expect(await screen.findByLabelText("Amount you want")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Review the offer" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take an offer" }));
+  expect(await screen.findByLabelText("Offer file")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Read the offer" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("a rejected swap offer hides the balance and keeps the proposed amount visible", async () => {
+  const { props, command } = account({}, { reader: lockReader([]) });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  const { rerender } = render(<SwapPage {...props} privateMode />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "10" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("Offer stays open until block"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("holds •••• ROOT");
+  expect(alert.textContent).toContain("10 ROOT");
+  rerender(<SwapPage {...props} privateMode={false} />);
+  expect(alert.textContent).toContain("holds 5 ROOT");
+  expect(command).not.toHaveBeenCalled();
+});
 
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);

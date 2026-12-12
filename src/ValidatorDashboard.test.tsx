@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
@@ -83,12 +83,67 @@ test("the page reads, then shows the validator's status, seat, rank, votes and t
   expect(screen.getByRole("status").textContent).toBe("Reading the validator…");
   await screen.findByRole("heading", { name: "Overview" });
   await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
-  expect(facts()).toMatchObject({ Status: "active", Rank: "1 among the seated validators", "Registered at height": "1", Software: "0.1.0" });
+  expect(facts()).toMatchObject({ Status: "registered", Rank: "1 among the seated validators", "Registered at height": "1", Software: "0.1.0" });
   expect(facts()["Name"]).toBe(recorded.seated.record.validator.name);
   expect(document.body.textContent).toMatch(/Read at block \d+ · 2026-12-11/);
   // The production rate is read only in its own section.
   expect(facts()["Production, last 30 days"]).toBe("Open Production to read it");
   expect(document.querySelector('nav[aria-label="Validator sections"] button[aria-pressed="true"]')?.textContent).toBe("Overview");
+});
+
+test("the open overview catches up to the latest block after an older seat read finishes", async () => {
+  const waiting = readSeat(recorded.standby.seat);
+  const seated = readSeat(recorded.seated.seat);
+  let finishOlder!: (value: typeof waiting) => void;
+  let finishLatest!: (value: typeof seated) => void;
+  const older = new Promise<typeof waiting>(resolve => { finishOlder = resolve; });
+  const latest = new Promise<typeof seated>(resolve => { finishLatest = resolve; });
+  const seat = vi.fn().mockReturnValueOnce(older).mockReturnValue(latest);
+  const initial = asValidator();
+  const given = reads({ seat });
+  const view = (height: bigint) => <ValidatorDashboard net={net} data={{ ...initial, height }} selectedWalletId={ref.id}
+    onSelectWallet={() => {}} selected={ref} reads={given} onProfile={() => {}} />;
+  const dashboard = render(view(601n));
+  dashboard.rerender(view(602n));
+  dashboard.rerender(view(603n));
+  expect(seat).toHaveBeenCalledTimes(1);
+
+  await act(async () => finishOlder(waiting));
+  expect(seat).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Refreshing validator status…")).toBeTruthy();
+
+  await act(async () => finishLatest(seated));
+  expect(facts()["Seat"]).toBe("Holds a seat");
+  expect(screen.queryByText("Refreshing validator status…")).toBeNull();
+  dashboard.unmount();
+  render(view(603n));
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
+});
+
+test("a failed seat read leaves a top-ranked validator's seat unknown until Retry succeeds", async () => {
+  const record = { ...recorded.seated.record, validator: { ...recorded.seated.record.validator, ranking: { ...recorded.seated.record.validator.ranking, rank: 44 } } };
+  const seat = vi.fn()
+    .mockRejectedValueOnce(new ChainError("unavailable", "The network is unavailable. Try again in a moment."))
+    .mockImplementation(async () => readSeat(recorded.standby.seat));
+  show(reads({ record: async () => readValidatorRecord(record), seat }));
+  const alert = await screen.findByRole("alert");
+  expect(facts()).toMatchObject({ Seat: "Seat status unavailable", Rank: "44 in the vote ranking" });
+  expect(screen.getByText("The network’s round roster is unavailable.")).toBeTruthy();
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(facts()).toMatchObject({ Seat: "Waiting for a seat", Rank: "44 in the vote ranking" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a validator with no ranking and no seat answer is not ranked yet", async () => {
+  const record = { ...recorded.standby.record, validator: { ...recorded.standby.record.validator, ranking: null } };
+  show(reads({ record: async () => readValidatorRecord(record), seat: async () => null }));
+  await waitFor(() => expect(facts()).toMatchObject({ Seat: "Not ranked yet", Rank: "No rank yet" }));
+});
+
+test("a seated validator outside the cutoff keeps its seat and seated rank", async () => {
+  const record = { ...recorded.seated.record, validator: { ...recorded.seated.record.validator, ranking: { ...recorded.seated.record.validator.ranking, rank: 60, seated: false } } };
+  show(reads({ record: async () => readValidatorRecord(record) }));
+  await waitFor(() => expect(facts()).toMatchObject({ Status: "registered", Seat: "Holds a seat", Rank: "1 among the seated validators" }));
 });
 
 test("a failed read says so with Retry, which reads again", async () => {
@@ -126,7 +181,7 @@ test("a wallet whose account is no validator is told so, with a way to the Profi
   const onProfile = vi.fn();
   show(reads(), { data, onProfile });
   expect(screen.getByText(/This wallet's account is not a validator\./)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Open Profile" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open validator profile" }));
   expect(onProfile).toHaveBeenCalledOnce();
   expect(screen.queryByRole("navigation", { name: "Validator sections" })).toBeNull();
 });
@@ -142,18 +197,18 @@ test("no wallet, and a network that is no node's, are told", () => {
 test("a resigned validator keeps the page with a banner that a seat is kept until it is replaced", async () => {
   const resigned = clone(recorded.resigned.record) as Json;
   ((resigned["validator"] as Json)["address"]) = data.wallets[0]!.info.address;
-  show(reads({ record: async () => readValidatorRecord(resigned), seat: async () => null }));
+  show(reads({ record: async () => readValidatorRecord(resigned), seat: async () => readSeat({ ...recorded.seated.seat, eligible: false }) }));
   const banner = await screen.findByRole("note");
   expect(banner.textContent).toContain("resigned for now");
   expect(banner.textContent).toContain("keeps forging until another validator replaces it");
-  expect(banner.textContent).toContain("Revoke the resignation on the Profile page");
-  await waitFor(() => expect(facts()["Seat"]).toBe("Holds no seat"));
-  expect(facts()["Rank"]).toBe("No rank yet");
+  expect(banner.textContent).toContain("Revoke the resignation on the Validator profile page");
+  await waitFor(() => expect(facts()).toMatchObject({ Status: "resigned for now", Seat: "Holds a seat", Rank: "1 among the seated validators" }));
   const permanent = clone(resigned) as Json;
   (permanent["validator"] as Json)["status"] = "resigned_permanent";
   cleanup();
-  show(reads({ record: async () => readValidatorRecord(permanent), seat: async () => null }));
+  show(reads({ record: async () => readValidatorRecord(permanent), seat: async () => readSeat(recorded.resigned.seat) }));
   expect((await screen.findByRole("note")).textContent).toContain("resigned for good");
+  await waitFor(() => expect(facts()).toMatchObject({ Status: "resigned for good", Seat: "Holds no seat", Rank: "No rank yet" }));
 });
 
 test("a jailed validator is worded as the seat answer states it", async () => {
@@ -276,14 +331,15 @@ test("rank over the rounds: a chart with a text alternative and a table with eve
     { round: 11, snapshot_time_ms: TIP - 424_000, rank: 1, seated: true, vote_weight: "0", voters: 0 },
     { round: 10, snapshot_time_ms: TIP - 848_000, rank: 60, seated: false, vote_weight: "0", voters: 0 }] };
   show(reads({ rounds: async () => readRounds(rounds) }));
-  open("Rank and seat");
+  open("Ranking history");
   const chart = await screen.findByRole("img", { name: /Rank over 3 rounds, round 10 to round 12: from rank 60 to rank 3\. Rank 1 is at the top\./ });
   expect(chart.querySelectorAll("circle")).toHaveLength(3);
-  const table = screen.getByRole("table", { name: /Rank and seat in each round/ });
+  const table = screen.getByRole("table", { name: /Vote ranking by round/ });
   const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
   expect(rows[0]).toEqual(["12", "2026-12-11 12:00:00 UTC", "3", "Yes", "5 ROOT", "2"]);
   expect(rows[2]![3]).toBe("No");
-  // Filled dots are the seated rounds.
+  expect(within(table).getByRole("columnheader", { name: "Within seat limit" })).toBeTruthy();
+  // Filled dots mark rounds within the ranking cutoff.
   expect([...chart.querySelectorAll("circle")].map(circle => circle.getAttribute("fill"))).toEqual(["none", "currentColor", "currentColor"]);
 });
 
@@ -291,10 +347,10 @@ test("rank over the rounds: earlier rounds are read on request and added below",
   const page = (rounds: number[], total: number) => readRounds({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: total, rounds: rounds.map(round => ({ round, snapshot_time_ms: TIP - round * 1000, rank: 1, seated: true, vote_weight: "0", voters: 0 })) });
   const rounds = vi.fn(async (_address: string, offset: number) => offset === 0 ? page([60, 59], 4) : page([58, 57], 4));
   show(reads({ rounds }));
-  open("Rank and seat");
-  await screen.findByRole("table", { name: /Rank and seat in each round/ });
+  open("Ranking history");
+  await screen.findByRole("table", { name: /Vote ranking by round/ });
   fireEvent.click(screen.getByRole("button", { name: "Show earlier rounds" }));
-  await waitFor(() => expect(within(screen.getByRole("table", { name: /Rank and seat/ })).getAllByRole("row")).toHaveLength(5));
+  await waitFor(() => expect(within(screen.getByRole("table", { name: /Vote ranking by round/ })).getAllByRole("row")).toHaveLength(5));
   expect(rounds).toHaveBeenLastCalledWith(expect.anything(), 2, 50);
   expect(screen.queryByRole("button", { name: "Show earlier rounds" })).toBeNull();
 });
@@ -329,7 +385,7 @@ test("sharing: no terms declared points to the Profile, and says nothing is meas
   show(reads(), { onProfile });
   open("Sharing");
   await screen.findByText(/No sharing terms declared\./);
-  fireEvent.click(screen.getByRole("button", { name: "Open Profile to declare the reward share" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open validator profile to declare the reward share" }));
   expect(onProfile).toHaveBeenCalledOnce();
   await screen.findByText("Nothing measured yet. An interval is measured once it has ended.");
 });
@@ -377,7 +433,7 @@ test("the section buttons are toggles and only the section shown reads", async (
   expect(reliability).not.toHaveBeenCalled();
   expect(sharing).not.toHaveBeenCalled();
   const buttons = within(screen.getByRole("navigation", { name: "Validator sections" })).getAllByRole("button");
-  expect(buttons.map(button => button.textContent)).toEqual(["Overview", "Rewards", "Production", "Rank and seat", "Voters", "Sharing"]);
+  expect(buttons.map(button => button.textContent)).toEqual(["Overview", "Rewards", "Production", "Ranking history", "Voters", "Sharing"]);
   open("Sharing");
   await screen.findByRole("heading", { name: "Sharing" });
   expect(sharing).toHaveBeenCalledTimes(1);
@@ -393,7 +449,7 @@ async function violations(): Promise<string[]> {
 }
 
 test("every section has no accessibility violations, with data, empty, failed and in privacy mode", async () => {
-  const sections: [string, RegExp][] = [["Rewards", /Blocks forged/], ["Production", /Blocks forged and slots missed/], ["Rank and seat", /Rank and seat in each round/], ["Voters", /Voters, heaviest first/], ["Sharing", /Declared terms|No sharing terms/]];
+  const sections: [string, RegExp][] = [["Rewards", /Blocks forged/], ["Production", /Blocks forged and slots missed/], ["Ranking history", /Vote ranking by round/], ["Voters", /Voters, heaviest first/], ["Sharing", /Declared terms|No sharing terms/]];
   for (const hide of [false, true]) {
     show(reads({ terms: async () => readTerms(clone(recorded.standby.terms) as Json) }), { hideBalances: hide });
     await screen.findByRole("heading", { name: "Overview" });
@@ -401,7 +457,7 @@ test("every section has no accessibility violations, with data, empty, failed an
     expect(await violations()).toEqual([]);
     for (const [name, wanted] of sections) {
       open(name);
-      await screen.findByRole("heading", { name: name === "Rank and seat" ? "Rank and seat over rounds" : name, level: 3 });
+      await screen.findByRole("heading", { name, level: 3 });
       await waitFor(() => expect(document.body.textContent).toMatch(wanted));
       await waitFor(() => expect(document.querySelector(".validator-body [role=status]")).toBeNull());
       expect(await violations(), name).toEqual([]);
