@@ -10,6 +10,7 @@ import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
+import { VoteReview, type VoteContext } from "./VoteReview";
 import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { operationMessage, safeText } from "./walletData";
@@ -48,13 +49,15 @@ type FlowProps = OperationScreenProps & {
   /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
   sentSummary?: (total: string) => string;
   /** The vote table supplies its own submit button and needs the full content width before review. */
-  voteTable?: { reviewAddresses: ReactNode };
+  voteTable?: VoteContext;
 };
 
 export function WalletOperationFlow(props: FlowProps) {
   const { operations, onChanged } = props;
   const changed = useRef(onChanged);
   changed.current = onChanged;
+  const vote = useRef(props.voteTable);
+  vote.current = props.voteTable;
   const nextId = useRef(0);
   const [active, setActive] = useState<{ id: number; session: TransferSession; signal: AbortSignal } | null>(null);
   // Set when a lock released the key while the form was open: the form stays and asks for the password.
@@ -63,7 +66,11 @@ export function WalletOperationFlow(props: FlowProps) {
   useLayoutEffect(() => {
     const open = () => {
       const id = ++nextId.current;
-      const session = operations.session(() => changed.current());
+      const session: TransferSession = operations.session(() => changed.current(), vote.current && (async validator => {
+        const review = session.view.review;
+        const names = review?.kind === "transaction" ? review.details.rows.map(row => row.label) : [];
+        return vote.current!.refused(validator, names);
+      }));
       const controller = new AbortController();
       setActive({ id, session, signal: controller.signal });
       return { id, session, controller };
@@ -109,6 +116,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
+  const [checkingVote, setCheckingVote] = useState(false);
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
   const [message, setMessage] = useState(lockedWarning);
   const [copied, setCopied] = useState("");
@@ -117,7 +125,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
-  const busy = view.busy || opening;
+  const busy = view.busy || opening || checkingVote;
+  const flagged = !!voteTable?.flagged.length;
   const stage = steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const permission = form.kind === "name-authorization";
@@ -137,6 +146,12 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     setMessage("");
     try {
       operations.requireIdentity();
+      if (voteTable) {
+        setCheckingVote(true);
+        await voteTable.recheck();
+        if (signal.aborted) return;
+        setCheckingVote(false);
+      }
       if (!operations.isUnlocked()) {
         const entered = legacyPasswordNeeded ? (password.current?.value ?? "") : undefined;
         if (password.current) password.current.value = "";
@@ -161,11 +176,12 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
     } finally {
       starting.current = false;
-      if (mounted.current) setOpening(false);
+      if (mounted.current) { setOpening(false); setCheckingVote(false); }
     }
   }
 
   function confirm() {
+    if (flagged) return;
     setMessage("");
     try {
       operations.requireIdentity();
@@ -194,11 +210,17 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
-      <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} />
-      {voteTable?.reviewAddresses}
+      {voteTable && view.review.kind === "transaction" && view.review.preview.kind === "vote" && view.review.details.rows.length > 0
+        ? <VoteReview review={view.review} {...voteTable} refusal={view.kept ? view.error : undefined}
+            remove={async () => {
+              if (view.kept) await session.cancelSend();
+              else await session.editDetails();
+              if (!signal.aborted) voteTable.remove();
+            }} />
+        : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} />}
       {view.kept
-        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} ${doneWord(sentAmount.current.label)}. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
@@ -220,8 +242,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
-    {(message || view.error) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : view.status || "Opening the wallet…"}</p>}
+    {(message || (view.error && !(flagged && view.kept))) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;
   return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}

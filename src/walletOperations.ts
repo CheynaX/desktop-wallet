@@ -11,7 +11,9 @@ import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import type { WalletReference } from "./storage";
+import { readVotingValidators } from "./validatorReads";
 import { ValidatorSession } from "./validatorSession";
+import { votePlatform, type VoteRefusal } from "./voteAttestation";
 import { addressProblem } from "./walletData";
 import { walletPlatform } from "./walletPlatform";
 
@@ -107,7 +109,13 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
     burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
     identity: () => read(current => current.accountIdentity(wallet.address)),
-    votingOptions: () => read(current => current.votingOptions(wallet.address)),
+    votingOptions: () => read(async current => {
+      const [identity, rules, validators] = await Promise.all([
+        current.accountIdentity(wallet.address), current.votingRules(), readVotingValidators(current),
+      ]);
+      return { identity, rules, validators };
+    }),
+    votingValidators: () => read(readVotingValidators),
     assetBalances: () => read(current => current.assetBalances(wallet.address)),
     /** The account's ROOT balance, read fresh. */
     balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
@@ -126,8 +134,8 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       },
       onSent,
     }),
-    session: (onSent: () => void) => new TransferSession({
-      platform: walletPlatform,
+    session: (onSent: () => void, onVoteRefusal?: VoteRefusal) => new TransferSession({
+      platform: onVoteRefusal ? votePlatform(walletPlatform, onVoteRefusal) : walletPlatform,
       profileId,
       wallet,
       keyHandle: signingKey,
@@ -145,7 +153,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
 }
 
 type Operations = ReturnType<typeof walletOperations>;
-type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "assetBalances" | "session";
+type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "votingValidators" | "assetBalances" | "session";
 
 /** What the operation screens of a transfer, a burn, a name and a vote use. */
 export type WalletOperations = Pick<Operations, Basic>;

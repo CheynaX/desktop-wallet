@@ -53,14 +53,18 @@ function folder(files: Record<string, string>, name = "files") {
 const json = (file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown> & { files: { name: string; bytes: number; sha256: string }[] };
 const text = (file: string) => fs.readFileSync(file, "utf8");
 
-const LINUX = { "IceRoot Wallet_0.1.0_amd64.deb": "deb bytes", "IceRoot Wallet-0.1.0-1.x86_64.rpm": "rpm bytes", "IceRoot Wallet_0.1.0_amd64.AppImage": "appimage bytes" };
+const LINUX = { "IceRoot.Wallet_0.1.0_amd64.deb": "deb bytes", "IceRoot.Wallet-0.1.0-1.x86_64.rpm": "rpm bytes", "IceRoot.Wallet_0.1.0_amd64.AppImage": "appimage bytes" };
 
-test("write hashes the named files into a sorted SHA256SUMS that sha256sum reads, names with spaces included", () => {
-  const { where, paths } = folder(LINUX);
+const linuxInputs = Object.fromEntries(Object.entries(LINUX).map(([name, body]) => [name.replace("IceRoot.Wallet", "IceRoot Wallet"), body]));
+
+test("write uses GitHub download names for the files, checksums and manifest before signing", () => {
+  const { where, paths } = folder(linuxInputs);
   const done = run(["write", "--platform", "linux", "--out", where, "--fingerprint", FINGERPRINT, ...paths]);
   expect(done.status, done.err).toBe(0);
   const expected = Object.entries(LINUX).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, body]) => `${sha256(body)}  ${name}\n`).join("");
   expect(text(path.join(where, "SHA256SUMS"))).toBe(expected);
+  expect(json(path.join(where, "release-manifest.json")).files.map(f => f.name)).toEqual(Object.keys(LINUX).sort());
+  expect(fs.readdirSync(where)).not.toContainEqual(expect.stringContaining(" "));
   const check = childProcess.spawnSync("sha256sum", ["--check", "SHA256SUMS"], { cwd: where, encoding: "utf8", env: nodeProcess.env });
   // sha256sum is part of every Linux and macOS runner of the workflow; a machine without it skips this one line.
   if (check.error === undefined) expect(check.status, check.stdout + check.stderr).toBe(0);
@@ -88,6 +92,14 @@ test("macOS and Windows manifests carry the signer read from the signed file, an
     expect(done.status, done.err).toBe(0);
     expect(json(path.join(where, "release-manifest.json"))).toMatchObject({ platform, signingIdentity: "Developer ID Application: Example (ABC123)", gpgFingerprint: null });
   }
+});
+
+test("a dotted name collision never overwrites an installer or leaves a partial rename", () => {
+  const { where, paths } = folder({ "New file.deb": "first", "Test file.deb": "second", "Test.file.deb": "original" });
+  const done = run(["write", "--platform", "linux", "--out", where, "--fingerprint", FINGERPRINT, ...paths]);
+  expect(done.status).toBe(1);
+  expect(paths.map(text)).toEqual(["first", "second", "original"]);
+  expect(fs.readdirSync(where)).toHaveLength(3);
 });
 
 test("write refuses what a release must not list", () => {
@@ -132,7 +144,7 @@ function platformFolder(platform: string, files: Record<string, string>, commit 
 const THREE = () => [
   platformFolder("macos", { "IceRoot Wallet_0.1.0_universal.dmg": "dmg" }),
   platformFolder("windows", { "IceRoot Wallet_0.1.0_x64-setup.exe": "exe", "IceRoot Wallet_0.1.0_x64_en-US.msi": "msi" }),
-  platformFolder("linux", LINUX)
+  platformFolder("linux", linuxInputs)
 ];
 
 test("combine joins the three platforms into one SHA256SUMS and one manifest, checking each file first", () => {
@@ -140,11 +152,13 @@ test("combine joins the three platforms into one SHA256SUMS and one manifest, ch
   const done = run(["combine", "--out", out, ...THREE()]);
   expect(done.status, done.err).toBe(0);
   // The six files, copied flat, and the two files written for them.
-  expect(fs.readdirSync(out).sort()).toEqual([...Object.keys(LINUX), "IceRoot Wallet_0.1.0_universal.dmg", "IceRoot Wallet_0.1.0_x64-setup.exe", "IceRoot Wallet_0.1.0_x64_en-US.msi", "SHA256SUMS", "release-manifest.json"].sort());
+  const downloads = [...Object.keys(LINUX), "IceRoot.Wallet_0.1.0_universal.dmg", "IceRoot.Wallet_0.1.0_x64-setup.exe", "IceRoot.Wallet_0.1.0_x64_en-US.msi"].sort();
+  expect(fs.readdirSync(out).sort()).toEqual([...downloads, "SHA256SUMS", "release-manifest.json"]);
   const sums = text(path.join(out, "SHA256SUMS")).trimEnd().split("\n");
   expect(sums).toHaveLength(6);
   const names = sums.map(line => line.slice(66));
-  expect(names).toEqual([...names].sort());
+  expect(names).toEqual(downloads);
+  expect(json(path.join(out, "release-manifest.json")).files.map(f => f.name)).toEqual(downloads);
   for (const line of sums) expect(line.slice(0, 64)).toMatch(/^[0-9a-f]{64}$/);
   const manifest = json(path.join(out, "release-manifest.json")) as unknown as { platforms: { platform: string; signingIdentity: string | null; gpgFingerprint: string | null }[]; files: { platform: string }[]; commit: string };
   expect(manifest.commit).toBe(COMMIT);
@@ -162,7 +176,7 @@ test("combine refuses a changed file, another commit, a platform twice, a name t
   expect(combine(mac, win, linux)).toBe(0);
   expect(combine()).toBe(1);
   expect(combine(mac, mac)).toBe(1);
-  fs.writeFileSync(path.join(win, "IceRoot Wallet_0.1.0_x64-setup.exe"), "changed after it was hashed");
+  fs.writeFileSync(path.join(win, "IceRoot.Wallet_0.1.0_x64-setup.exe"), "changed after it was hashed");
   expect(combine(mac, win, linux)).toBe(1);
   const other = platformFolder("windows", { "IceRoot Wallet_0.1.0_x64-setup.exe": "exe" }, "f".repeat(40), "windows-other");
   expect(combine(mac, other, linux)).toBe(1);

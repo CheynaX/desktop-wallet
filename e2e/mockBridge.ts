@@ -16,6 +16,11 @@ export type BridgeCall = { readonly command: string; readonly args: Readonly<Rec
 export type BridgeOptions = {
   /** The funded public address every mock key answers with, so balances and history are the node's own. */
   readonly address: string;
+  /** Seed a signing wallet and return this plugin error for votes that include the named validator. */
+  readonly voteRefusal?: {
+    validator: string;
+    error: { code: "NotSent"; message: string; details: { reason: string; refusal: string } };
+  };
   /** Synthetic display data for a design-only run. This mode disables mock signing and key handling. */
   readonly preview?: { readonly contacts: readonly { id: string; name: string; address: string; note: string }[] };
 };
@@ -42,9 +47,13 @@ export async function bridgePageStorage(page: Page): Promise<string> {
   )));
 }
 
-/** The transactions the page asked the mock to send (none left the machine). */
-export async function bridgeSent(page: Page): Promise<{ id: string; outputs: { address: string; amount: string }[]; memo: string | null }[]> {
-  return await page.evaluate(() => (window as unknown as { __bridge: { sent: never[] } }).__bridge.sent);
+type MockTransaction = { id: string; memo: string | null } & (
+  { outputs: { address: string; amount: string }[] } | { entries: { validator: string; basisPoints: number }[] }
+);
+
+/** The transactions the mock accepted (none left the machine). */
+export async function bridgeSent(page: Page): Promise<MockTransaction[]> {
+  return await page.evaluate(() => (window as unknown as { __bridge: { sent: MockTransaction[] } }).__bridge.sent);
 }
 
 /** The code of the mock, run in the page. It takes `options` and is a plain function so it serialises. */
@@ -52,10 +61,10 @@ function source(options: BridgeOptions) {
   const WORDS = "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual".split(" ");
   const store = window.localStorage;
   const calls: { command: string; args: Record<string, string> }[] = [];
-  const sent: { id: string; outputs: { address: string; amount: string }[]; memo: string | null }[] = [];
+  const sent: MockTransaction[] = [];
   const keys = new Map<number, { index: number }>();
-  const drafts = new Map<number, { id: string; outputs: { address: string; amount: string }[]; memo: string | null }>();
-  const signed = new Map<number, string>();
+  const drafts = new Map<number, MockTransaction>();
+  const signed = new Map<number, MockTransaction>();
   let counter = 0;
   const next = () => (counter += 1);
   const fail = (code: string, message = code) => Promise.reject({ code, message, details: {} });
@@ -171,6 +180,19 @@ function source(options: BridgeOptions) {
     store.setItem(stateKey, JSON.stringify({ ...parsed, userProfiles: profiles }));
   };
 
+  function draft(args: Record<string, unknown>, kind: "transfer" | "vote") {
+    if (!keys.has(Number(args.key))) return fail("KeyReleased");
+    const link = links.get(Number(args.link));
+    if (!link?.pinned) return fail("ChainNotPinned");
+    const operation = kind === "transfer" ? { outputs: JSON.parse(String(args.outputs)) } : { entries: JSON.parse(String(args.entries)) };
+    const memo = (args.memo as string | null) ?? null;
+    const id = hex(crypto.getRandomValues(new Uint8Array(32)));
+    const handle = next();
+    drafts.set(handle, { id, ...operation, memo });
+    const preview = { id, kind, sender: options.address, nonce: "7", fee: "1000000000000000", feeFloor: "1000000000000000", memo: memo ?? "", operation, network: "devnet", chainId: link.chainId, genesisHash: link.genesisHash };
+    return { draft: handle, preview: JSON.stringify(preview) };
+  }
+
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     load_app_state: () => { const saved = store.getItem(stateKey); return saved ? JSON.parse(saved) : { version: 2, theme: "dark", userProfiles: [] }; },
     save_app_state: args => { store.setItem(stateKey, JSON.stringify(args.state)); return null; },
@@ -183,15 +205,18 @@ function source(options: BridgeOptions) {
       return theme;
     },
     profile_create: args => {
-      if (options.preview) {
+      if (options.preview || options.voteRefusal) {
         const wallet = { id: "sample-wallet", name: "Main wallet", kind: "phrase", address: options.address, createdAt: "2026-12-01T12:00:00Z" };
-        args = { ...args, profile: { ...(args.profile as MockProfile), selectedWalletId: wallet.id, wallets: [wallet], contacts: options.preview.contacts } };
+        args = { ...args, profile: { ...(args.profile as MockProfile), selectedWalletId: wallet.id, wallets: [wallet], contacts: options.preview?.contacts ?? [] } };
       }
       const profile = args.profile as MockProfile;
       const password = text(args.password as number[]);
       if ([...password].length < 12) return fail("InvalidPassword");
       const index = readIndex();
       if (index.profiles.some(entry => entry.id === profile.id)) return fail("ProfileExists");
+      if (options.voteRefusal && !options.preview) {
+        store.setItem(`bridge-keystore/${profile.id}/${profile.wallets[0].id}`, keystoreText(WORDS.join(" "), password));
+      }
       const record: MockVaultRecord = { profile, password, legacyPasswordWalletIds: [] };
       writeVault(profile.id, record);
       index.profiles.push(summaryFor(profile, false));
@@ -516,23 +541,13 @@ function source(options: BridgeOptions) {
     },
     "plugin:iceroot|id_amount_parse": args => amountParse(String(args.text)),
     "plugin:iceroot|id_amount_format": args => amountFormat(String(args.baseUnits)),
-    "plugin:iceroot|id_draft_transfer": args => {
-      if (!keys.has(Number(args.key))) return fail("KeyReleased");
-      const link = links.get(Number(args.link));
-      if (!link?.pinned) return fail("ChainNotPinned");
-      const outputs = JSON.parse(String(args.outputs)) as { address: string; amount: string }[];
-      const memo = (args.memo as string | null) ?? null;
-      const id = hex(crypto.getRandomValues(new Uint8Array(32)));
-      const handle = next();
-      drafts.set(handle, { id, outputs, memo });
-      const preview = { id, kind: "transfer", sender: options.address, nonce: "7", fee: "1000000000000000", feeFloor: "1000000000000000", memo: memo ?? "", operation: { outputs }, network: "devnet", chainId: link.chainId, genesisHash: link.genesisHash };
-      return { draft: handle, preview: JSON.stringify(preview) };
-    },
+    "plugin:iceroot|id_draft_transfer": args => draft(args, "transfer"),
+    "plugin:iceroot|id_draft_vote": args => draft(args, "vote"),
     "plugin:iceroot|id_draft_sign": args => {
       const draft = drafts.get(Number(args.draft));
       if (!draft) return fail("KeyReleased");
       const handle = next();
-      signed.set(handle, JSON.stringify(draft));
+      signed.set(handle, draft);
       return { signed: handle, id: draft.id, summary: "mock" };
     },
     "plugin:iceroot|id_draft_release": args => { drafts.delete(Number(args.draft)); return null; },
@@ -540,8 +555,12 @@ function source(options: BridgeOptions) {
     "plugin:iceroot|id_signed_submit": args => {
       const held = signed.get(Number(args.signed));
       if (!held) return fail("KeyReleased");
-      sent.push(JSON.parse(held));
-      return { id: (JSON.parse(held) as { id: string }).id, broadcast: true };
+      const refusal = options.voteRefusal;
+      if (refusal && "entries" in held && held.entries.some(entry => entry.validator === refusal.validator)) {
+        return Promise.reject(refusal.error);
+      }
+      sent.push(held);
+      return { id: held.id, broadcast: true };
     },
     "plugin:iceroot|id_signed_release": args => { signed.delete(Number(args.signed)); return null; }
   };

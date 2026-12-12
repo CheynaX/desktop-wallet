@@ -4,12 +4,13 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Copy, Li
 import { Amount } from "./amount";
 import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { InfoDialog } from "./InfoDialog";
+import type { VoteCandidate } from "./validatorReads";
 import type { VoteEntry } from "./shared/wallet-ops/pqOperations";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { formatAmount, safeText, STATUS_WORDS, uptime } from "./walletData";
 import "./validator-table.css";
 
-type Candidate = Pick<ValidatorInfo, "name" | "address">;
+type Candidate = VoteCandidate;
 type Row = Candidate & { info?: ValidatorInfo };
 type SortKey = "rank" | "name" | "status" | "weight" | "blocks" | "production" | "voters" | "relative";
 type Filter = "all" | ValidatorStatus;
@@ -17,6 +18,7 @@ type Choice = {
   names: readonly string[];
   change?: (names: string[]) => void;
   maximum: number;
+  warning?: ReactNode;
 };
 type Props = {
   directory: readonly ValidatorInfo[];
@@ -109,9 +111,10 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
   }
   const rows = useMemo(() => {
     const lookup = new Map(directory.map(info => [info.name, info]));
-    return (candidates ?? directory).map(({ name, address }) => {
+    return (candidates ?? directory).map((candidate: Candidate) => {
+      const { name, address } = candidate;
       const info = lookup.get(name);
-      return { name, address, info: info?.address === address ? info : undefined };
+      return { name, address, noAttestation: candidate.noAttestation, info: info?.address === address ? info : undefined };
     });
   }, [directory, candidates]);
   const selected = useMemo(() => new Set(choice?.names), [choice?.names]);
@@ -230,14 +233,16 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         const { name, address, info } = row;
         const picked = selected.has(name);
         return <tr key={address + name} className={picked ? "vt-picked" : undefined}>
-          {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}`} type="checkbox"
+          {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${row.noAttestation ? " · No recent attestation" : ""}`} type="checkbox"
             checked={picked} disabled={full && !picked} onChange={() => toggle([row], picked)} /></td>}
           <td className="vt-rank">{info?.rank ?? "—"}</td>
           <th scope="row" className="vt-name"><button type="button" aria-label={`Details for ${safeText(name)}`}
             onClick={event => { opener.current = event.currentTarget; setCopyMessage(""); setDetail(row); }}>
             <ValidatorBadge address={address} /><strong>{safeText(name)}</strong><ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
           </button></th>
-          <td className="vt-status"><span data-status={info?.status}>{info ? STATUS_WORDS[info.status] : "—"}</span></td>
+          <td className="vt-status">{row.noAttestation
+            ? <span className="vote-unconfirmed" title="No recent attestation. The network may refuse a vote for this validator.">No attestation</span>
+            : <span data-status={info?.status}>{info ? STATUS_WORDS[info.status] : "—"}</span>}</td>
           <td className="vt-weight" title={displayWeight(info)}>{hideBalances ? "••••" : info && net
             ? Amount.format(info.voteWeight, net.token.decimals, { grouping: true, maxFraction: 2 }) : "—"}</td>
           <td className="vt-blocks">{(production ? info?.production.produced : info?.voters)?.toLocaleString("en-US") ?? "—"}</td>
@@ -249,6 +254,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         onlySelected && !selected.size ? "No validators selected yet." : "No validators match this filter."}</p>}
     </div>
     <div className="vt-footer">
+      {choice?.warning}
       <nav aria-label="Validator pages">
         <span>{filtered.length ? `${start + 1}–${start + shown.length}` : "0"} of {filtered.length}</span>
         <button type="button" aria-label="Previous page" disabled={page === 1} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button>
@@ -271,6 +277,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         }}><Copy size={17} /></button>
       </div>
       {copyMessage && <p role="status">{copyMessage}</p>}
+      {active.noAttestation && <p className="vote-unconfirmed">No recent attestation. The network may refuse a vote for this validator.</p>}
       <dl>{active.info && <>
         <div><dt>Status</dt><dd>{STATUS_WORDS[active.info.status]}</dd></div>
         <div><dt>Rank</dt><dd>{active.info.rank ?? "No rank"}</dd></div>

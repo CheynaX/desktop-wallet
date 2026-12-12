@@ -20,7 +20,7 @@ test("the version the wallet shows is the one of the installed app, in tauri.con
   expect(own?.[1]).toBe(APP_VERSION);
 });
 
-test("all package versions match and 0.1.10 clients see an update", () => {
+test("all package versions match and 0.1.10 and 0.2.0 clients see an update", () => {
   const npmPackage = JSON.parse(read("package.json"));
   const npmLock = JSON.parse(read("package-lock.json"));
   const cargoLock = read("src-tauri/Cargo.lock").replace(/\r\n/g, "\n");
@@ -29,6 +29,7 @@ test("all package versions match and 0.1.10 clients see an update", () => {
   expect(npmLock.packages[""].version).toBe(APP_VERSION);
   expect(/name = "iceroot-wallet"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]).toBe(APP_VERSION);
   expect(isNewerVersion(APP_VERSION, "0.1.10")).toBe(true);
+  expect(isNewerVersion(APP_VERSION, "0.2.0")).toBe(true);
 });
 
 test("the Debian package declares the libc version used by the Linux build", () => {

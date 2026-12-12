@@ -40,11 +40,19 @@ jobs:
           retention-days: 1
 
   verify-deb:
+    name: verify-deb (${{ matrix.os }}, ${{ matrix.previous || 'glibc check' }})
     needs: build-deb
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        include:
+          - os: ubuntu-22.04
+          - os: ubuntu-24.04
+            previous: '0.1.10'
+            sha256: 1a21105199a86cd1f664d3387da247b6d7895eccd21b84ec318a189c78a14bc1
+          - os: ubuntu-24.04
+            previous: '0.2.0'
+            sha256: ea4a4224bcbb985f4edab8144ffeecdee4e50364012fdeaf0639fa010c09e862
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -71,27 +79,33 @@ jobs:
           fi
           cat refusal.txt
           grep -F 'Depends: libc6 (>= 2.39)' refusal.txt
-      - name: Upgrade from 0.1.10 and compare the wallet data directory
+      - name: Upgrade from ${{ matrix.previous }} and compare the wallet data directory
         if: matrix.os == 'ubuntu-24.04'
+        env:
+          PREVIOUS: ${{ matrix.previous }}
+          SHA256: ${{ matrix.sha256 }}
         run: |
           set -euo pipefail
-          url=https://github.com/iceroot-network/desktop-wallet/releases/download/v0.1.10/IceRoot.Wallet_0.1.10_amd64.deb
-          curl --fail --silent --show-error --location --retry 3 "$url" --output ./wallet-0.1.10.deb
-          printf '%s  %s\n' 1a21105199a86cd1f664d3387da247b6d7895eccd21b84ec318a189c78a14bc1 wallet-0.1.10.deb | sha256sum --check -
-          sudo apt-get install -y ./wallet-0.1.10.deb
-          package=$(dpkg-deb -f ./wallet-0.1.10.deb Package)
-          test "$(dpkg-query -W -f='${Version}' "$package")" = '0.1.10'
+          url="https://github.com/iceroot-network/desktop-wallet/releases/download/v${PREVIOUS}/IceRoot.Wallet_${PREVIOUS}_amd64.deb"
+          curl --fail --silent --show-error --location --retry 3 "$url" --output ./previous.deb
+          printf '%s  %s\n' "$SHA256" previous.deb | sha256sum --check -
+          sudo apt-get install -y ./previous.deb
+          package=$(dpkg-deb -f ./previous.deb Package)
+          test "$(dpkg-query -W -f='${Version}' "$package")" = "$PREVIOUS"
 
           data="$HOME/.local/share/network.iceroot.wallet"
           test ! -e "$data"
           install -d -m 700 "$data"
-          install -m 600 src/test/fixtures/upgrade-0.1.10/app-state.json "$data/app-state.json"
+          install -m 600 "src/test/fixtures/upgrade-$PREVIOUS/app-state.json" "$data/app-state.json"
+          if [[ "$PREVIOUS" == 0.2.0 ]]; then
+            install -m 600 src/test/fixtures/upgrade-0.1.10/app-state.json "$data/app-state.pre-0.2.0.json"
+          fi
           cp -a "$data" "$RUNNER_TEMP/wallet-before-upgrade"
 
           deb=(upgrade-package/*.deb)
           test "$(dpkg-deb -f "${deb[0]}" Package)" = "$package"
           version=$(dpkg-deb -f "${deb[0]}" Version)
-          dpkg --compare-versions "$version" gt 0.1.10
+          dpkg --compare-versions "$version" gt "$PREVIOUS"
           sudo apt-get install -y "./${deb[0]}"
           test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
           diff -r "$RUNNER_TEMP/wallet-before-upgrade" "$data"
