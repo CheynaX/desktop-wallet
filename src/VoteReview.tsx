@@ -1,23 +1,44 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChartPie, ChevronDown, Coins, Globe2, Hash, WalletMinimal } from "lucide-react";
 import type { VoteEntry } from "./chainTypes";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import type { Review } from "./shared/wallet-ops/transferSession";
 import { ValidatorBadge } from "./ValidatorBadge";
+import type { VoteCandidate } from "./validatorReads";
 import { safeText } from "./walletData";
 import { formatShare } from "./WalletPages";
 import { VoteRing, voteSlices } from "./WalletVoteSplit";
 import "./vote-review.css";
 
 export type VoteContext = {
-  validators: readonly { name: string; address: string }[];
+  validators: readonly VoteCandidate[];
   replacesVote: boolean;
+  flagged: readonly string[];
+  remove: () => void;
+  recheck: () => Promise<void>;
+  refreshFailed: boolean;
+  refused: (validator: unknown, names: readonly string[]) => Promise<string>;
 };
 
-type VoteReviewProps = VoteContext & { review: Extract<Review, { kind: "transaction" }> };
+type VoteReviewProps = Pick<VoteContext, "validators" | "replacesVote" | "flagged" | "remove" | "refreshFailed"> & {
+  review: Extract<Review, { kind: "transaction" }>;
+  refusal?: string;
+};
 
-export function VoteReview({ review, validators, replacesVote }: VoteReviewProps) {
+export function VoteAlert({ flagged, remove, refusal }: Pick<VoteReviewProps, "flagged" | "remove" | "refusal">) {
+  const alert = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (refusal) alert.current?.scrollIntoView?.({ block: "nearest" });
+  }, [refusal]);
+  if (!flagged.length) return null;
+  return <div className="vote-alert" role="alert" ref={alert}>
+    <span>{refusal || <>No recent attestation for <strong>{flagged.map(safeText).join(", ")}</strong>. The network may refuse this vote.</>}</span>
+    <button type="button" className="button button-secondary" onClick={remove}>Remove flagged validators</button>
+  </div>;
+}
+
+export function VoteReview({ review, validators, replacesVote, flagged, remove, refusal, refreshFailed }: VoteReviewProps) {
   const [expanded, setExpanded] = useState(false);
   const [highlight, setHighlight] = useState<string | null>(null);
   const listId = useId();
@@ -54,6 +75,8 @@ export function VoteReview({ review, validators, replacesVote }: VoteReviewProps
       </div>
     </div>
 
+    {refreshFailed && !refusal && <p role="status">Could not refresh validator attestations. The last available list is shown.</p>}
+    <VoteAlert flagged={flagged} remove={remove} refusal={refusal} />
     <div id={listId} hidden={!expanded} className="vote-breakdown" role="region" aria-label="Validator shares and addresses"
       tabIndex={0} onMouseLeave={() => setHighlight(null)}>
       {expanded && <ul>{slices.map(slice => {
@@ -61,7 +84,7 @@ export function VoteReview({ review, validators, replacesVote }: VoteReviewProps
         return <li key={slice.validator} className={highlight === slice.validator ? "highlighted" : ""}
           onMouseEnter={() => setHighlight(slice.validator)}>
           <ValidatorBadge address={address ?? slice.validator} />
-          <strong>{slice.name}</strong>
+          <strong>{slice.name}{flagged.includes(slice.validator) && <span className="vote-unconfirmed"> · No attestation</span>}</strong>
           <code>{address ? safeText(address) : "Address unavailable"}</code>
           <span>{slice.percent}</span>
           <small>{slice.basisPoints} basis points</small>

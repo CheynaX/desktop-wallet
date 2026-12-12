@@ -155,6 +155,52 @@ export function readSeat(answer: Json): SeatState | null {
   };
 }
 
+export type VoteCandidate = { name: string; address: string; noAttestation?: boolean };
+
+/** The relay shows attestations for the current and previous rounds. A rank inside
+ * the seat limit need not be an actual seat when finality is enforced. */
+export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
+  const candidates: VoteCandidate[] = [];
+  const checkSeat: VoteCandidate[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await ask(reader, "relay", "/validator/list", { status: ["active"], offset, limit: 100 });
+    for (const raw of list(page["validators"], "validators")) {
+      const item = rec(raw, "validators[]");
+      if (item["status"] !== "active") continue;
+      const name = text(item["name"], "validator name");
+      if (!/^[a-z]{1,20}$/.test(name)) bad("validator name");
+      const candidate: VoteCandidate = { name, address: address(item["address"], "validator address") };
+      candidates.push(candidate);
+      const ranking = isRecord(item["ranking"]) ? item["ranking"] : {};
+      const round = ranking["round"];
+      const attested = isRecord(item["attestation"]) ? item["attestation"]["round"] : null;
+      if (typeof attested === "number" && Number.isSafeInteger(attested) && attested >= 0 &&
+          (typeof round !== "number" || attested === round || attested === round - 1)) continue;
+      candidate.noAttestation = ranking["seated"] === true;
+      checkSeat.push(candidate);
+    }
+    if (page["next_offset"] == null) break;
+    const next = count(page["next_offset"], "next_offset");
+    if (next <= offset) bad("next_offset");
+    offset = next;
+  }
+
+  // Check only missing attestations, independent of the wallet's choices. Bound
+  // concurrent reads and keep the ranking fallback on relays without seat data.
+  for (let start = 0; start < checkSeat.length; start += 4) {
+    const batch = checkSeat.slice(start, start + 4);
+    const seats = await Promise.all(batch.map(candidate =>
+      ask(reader, "relay", "/finality/validator", { validator_identifier: { address: candidate.address } })
+        .then(readSeat).catch(() => null)));
+    if (seats.every(seat => !seat)) break;
+    seats.forEach((seat, index) => {
+      if (seat) batch[index].noAttestation = seat.seated || seat.change === "entering";
+    });
+  }
+  return candidates;
+}
+
 export type RewardBlock = {
   readonly height: number;
   readonly timeMs: number;

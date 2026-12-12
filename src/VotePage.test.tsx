@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { VotePage, voteGuidance } from "./VotePage";
+import { toPqError } from "./pqKeys";
+import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { testOperationScreen, transactionId } from "./test/operationScreen";
 
 afterEach(cleanup);
@@ -12,6 +14,66 @@ const options = {
   validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
   identity: { vote: entries, validator: false, nonce: 1n, name: null },
 };
+
+test("removing flagged picks across a filter keeps the others and respects the network minimum", async () => {
+  const { props, command } = testOperationScreen({});
+  props.operations.votingOptions.mockResolvedValue({
+    ...options, validators: [{ ...options.validators[0], noAttestation: true }, options.validators[1]],
+  });
+  render(<VotePage {...props} canSign />);
+  fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "balsam" } });
+  expect(screen.queryByRole("checkbox", { name: /^alder/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Remove flagged/ }));
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^balsam/ }).checked).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
+  expect(screen.getByText(/Select 1 more/)).toBeTruthy();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("review refreshes warnings without changing the draft and drops the draft on removal", async () => {
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
+  props.operations.votingOptions.mockResolvedValue(options);
+  props.operations.votingValidators.mockResolvedValue([{ ...options.validators[0], noAttestation: true }]);
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByRole("alert").textContent).toContain("alder");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sign and send" }).disabled).toBe(true);
+  fireEvent.click(review.getByRole("button", { name: "View all 2 validators" }));
+  expect(review.getAllByText("5000 basis points")).toHaveLength(2);
+  await act(async () => fireEvent.click(review.getByRole("button", { name: /Remove flagged/ })));
+  expect(command).toHaveBeenCalledWith("id_draft_release", { draft: 7 });
+  expect(command.mock.calls.map(call => call[0])).not.toContain("id_draft_sign");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^alder/ }).checked).toBe(false);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^balsam/ }).checked).toBe(true);
+});
+
+test("a retry names the refused validator by address lookup and keeps earlier uncertainty", async () => {
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
+  props.operations.votingOptions.mockResolvedValue(options);
+  props.operations.votingValidators.mockRejectedValue(new Error("Unavailable"));
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByText(/Could not refresh validator attestations/)).toBeTruthy();
+  command.mockResolvedValueOnce({ signed: 9, id: transactionId, summary: "{}" })
+    .mockRejectedValueOnce(toPqError({ code: "Timeout" }, "send"))
+    .mockRejectedValueOnce(toPqError({ code: "NotSent", details: { refusal: "validator_offline", validator: options.validators[1].address } }, "send"));
+  try {
+    fireEvent.click(sign);
+    fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+    const message = (await screen.findByText(/balsam has not confirmed/)).textContent;
+    expect(message).toContain("The network may already have received this transaction");
+    expect(message).not.toContain("Nothing was sent");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send again" }).disabled).toBe(true);
+  } finally {
+    forgetUnresolved();
+  }
+});
 
 test("voting requires the network minimum and reviews the exact shares", async () => {
   const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
