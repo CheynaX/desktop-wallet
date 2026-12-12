@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { VotePage, voteGuidance } from "./VotePage";
 import { testOperationScreen } from "./test/operationScreen";
@@ -111,7 +111,7 @@ test("the voting table shows the current vote, edits it across pages and filters
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^balsam/ }).checked).toBe(true);
   expect(screen.queryByRole("checkbox", { name: /^alder/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^alder/ }).checked).toBe(true);
+  expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: /^alder/ })).checked).toBe(true);
   expect(command).not.toHaveBeenCalled();
 });
 
@@ -141,4 +141,31 @@ test("a view-only wallet can inspect a full address without offering selection o
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
   expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["Vote for validators", "Withdraw vote"])("a failed re-read keeps %s open and closing waits for fresh data", async action => {
+  const { props } = testOperationScreen({});
+  let finishRead!: (value: typeof options) => void;
+  const afterClose = new Promise<typeof options>(resolve => { finishRead = resolve; });
+  props.operations.votingOptions.mockResolvedValueOnce(options).mockRejectedValueOnce(new Error("Relay unavailable"))
+    .mockReturnValueOnce(afterClose).mockReturnValue(afterClose);
+  render(<VotePage {...props} canSign height={1n} />);
+  fireEvent.click(await screen.findByRole("button", { name: action }));
+  if (action === "Vote for validators") fireEvent.click(screen.getByRole("checkbox", { name: /^alder/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Relay unavailable");
+  if (action === "Vote for validators") {
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^alder/ }).checked).toBe(true);
+  } else {
+    expect(screen.getByRole("region", { name: "Vote to withdraw" })).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("checkbox", { name: /^alder/ })).toBeNull();
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Withdraw vote" })).toBeNull();
+
+  await act(async () => finishRead({ ...options, identity: { ...options.identity, vote: [] } }));
+  const alder = await screen.findByRole<HTMLInputElement>("checkbox", { name: /^alder/ });
+  expect(alder.checked).toBe(false);
+  fireEvent.click(alder);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^balsam/ }).checked).toBe(false);
 });

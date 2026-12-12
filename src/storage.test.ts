@@ -4,6 +4,8 @@ import { loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type A
 import { walletIconIds } from "./walletIcons";
 import { defaultNetwork } from "./network";
 import { lockAll } from "./keys";
+import indexFixture from "./test/fixtures/upgrade-0.1.10/app-state.json";
+import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 
 // Storage writes through Tauri's `invoke` in the native app and to localStorage in the browser
 // preview; both are replaced here so the test can read exactly what would be written.
@@ -287,4 +289,37 @@ test("refuses a network of the picker that is not exactly in the form the picker
     await expect(saveAppState(state), JSON.stringify(network)).rejects.toThrow("Invalid user profile");
   }
   expect(saved).toBeNull();
+});
+
+const oldIndex = {
+  ...indexFixture,
+  profiles: indexFixture.profiles.map(({ vaultVersion: _version, ...profile }) => ({ ...profile, requiresMigration: false })),
+};
+
+test("0.1.10 profile and chooser metadata keep their exact values and fields", async () => {
+  const profile = parseUserProfile(vaultFixture.profile);
+  expect(profile).toStrictEqual(vaultFixture.profile);
+  expect(parseProfileIndex(oldIndex)).toStrictEqual(oldIndex);
+  const state: AppState = { version: 2, theme: "light", userProfiles: [profile] };
+  saved = JSON.stringify(state);
+  expect(await loadAppState()).toStrictEqual(state);
+  await saveAppState(state);
+  expect(JSON.parse(saved)).toStrictEqual(state);
+  expect(await loadAppState()).toStrictEqual(state);
+
+  const changed = { ...profile, name: "Rainy Day Savings" };
+  await saveAppState({ ...state, userProfiles: [changed] });
+  expect((await loadAppState()).userProfiles[0]).toStrictEqual({ ...profile, name: changed.name, backgroundId: "glacier" });
+});
+
+test.each([
+  { hideName: null }, { hideName: "true" }, { backgroundId: "invalid" },
+])("the index parser refuses corrupt fields %o", bad => {
+  expect(() => parseProfileIndex({ ...oldIndex, profiles: [{ ...oldIndex.profiles[0], ...bad }] })).toThrow(/Existing data was not changed/);
+});
+
+test("browser metadata with malformed JSON is refused and left untouched", async () => {
+  saved = '{"version":2,';
+  await expect(loadAppState()).rejects.toThrow(/Existing data was not changed/);
+  expect(saved).toBe('{"version":2,');
 });

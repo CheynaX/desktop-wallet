@@ -317,7 +317,7 @@ const asValidator = { name: "alder", validator: true };
 
 test.each([
   ["active", "Resign as a validator for now", "temporary", /106 blocks/],
-  ["active", "Resign as a validator for good", "permanent", /cannot be undone/],
+  ["active", "Resign as a validator for good", "permanent", /keeps forging until another validator replaces it.*resignation is permanent/],
   ["resigned-temporary", "Revoke the resignation", "revoke", /active again/],
 ] as const)("%s validator: %s shows a review and signs only after confirming", async (status, label, kind, note) => {
   const { log, command } = screenFor({ identity: asValidator, props: { status } });

@@ -1,0 +1,36 @@
+{
+  "version": 3,
+  "theme": "light",
+  "profiles": [
+    {
+      "id": "savings",
+      "name": "North Shore Savings",
+      "avatarId": "avatar-07",
+      "backgroundId": "glacier",
+      "backgroundMotion": true,
+      "createdAt": "2026-09-25T00:00:00.000Z",
+      "networkLabel": "Testnet",
+      "vaultVersion": 1
+    },
+    {
+      "id": "travel",
+      "name": "Travel",
+      "avatarId": "avatar-09",
+      "backgroundId": "roots",
+      "backgroundMotion": false,
+      "createdAt": "2026-09-25T00:00:00.000Z",
+      "networkLabel": "Testnet",
+      "vaultVersion": 1
+    },
+    {
+      "id": "studio",
+      "name": "Studio Reserve",
+      "avatarId": "avatar-12",
+      "backgroundId": "halo",
+      "backgroundMotion": true,
+      "createdAt": "2026-09-25T00:00:00.000Z",
+      "networkLabel": "Testnet",
+      "vaultVersion": 1
+    }
+  ]
+}

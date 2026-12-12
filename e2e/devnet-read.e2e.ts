@@ -90,14 +90,29 @@ test("a followed funded account shows balance, history, newest blocks and valida
   await expect(page.locator(".wt-currency .asset-row")).toContainText(`${formatRoot(units)} ROOT`);
   await expect(page.getByText("Authentication")).toBeVisible();
 
-  // Compare the entire directory count, then find one address across the paged rows.
+  // Walk the full relay list and match each listed validator across the directory pages.
   await openPage(page, "Validators");
-  const validators = await ask(request, net.relay, "/validator/list", { offset: 0, limit: 100 });
-  const entries: { address: string }[] = validators.validators;
+  const entries: { name: string; address: string }[] = [];
+  const limit = 100;
+  for (let offset = 0; offset < 2_000; offset += limit) {
+    const listing = await ask(request, net.relay, "/validator/list", { offset, limit });
+    entries.push(...listing.validators);
+    if (listing.validators.length < limit || entries.length >= listing.total_count) break;
+  }
   expect(entries.length).toBeGreaterThan(0);
   const table = page.getByRole("table", { name: "Validator directory" });
   await expect(table).toBeVisible();
-  await expect(page.locator(".vt-tabs button small").first()).toHaveText(String(validators.total_count ?? entries.length));
+  await expect(page.locator(".vt-tabs button small").first()).toHaveText(String(entries.length));
+  const pagination = page.getByRole("navigation", { name: "Validator pages" });
+  const next = pagination.getByRole("button", { name: "Next page" });
+  const listed: string[] = [];
+  for (let number = 1; number <= entries.length; number++) {
+    await expect(pagination.getByRole("button", { name: `Page ${number}`, exact: true })).toHaveAttribute("aria-current", "page");
+    listed.push(...await table.locator("tbody th[scope=row] strong").allTextContents());
+    if (await next.isDisabled()) break;
+    await next.click();
+  }
+  expect(listed.sort()).toEqual(entries.map(entry => entry.name).sort());
   await page.getByRole("searchbox", { name: "Find a validator" }).fill(entries[0]!.address);
   await expect(table.locator("tbody tr")).toHaveCount(1);
   await expect(table.locator("td.vt-status")).not.toBeEmpty();

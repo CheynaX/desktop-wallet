@@ -85,8 +85,8 @@ const KIND_NAME: Readonly<Record<ResignKind, string>> = {
   revoke: "Revoke the resignation",
 };
 const RESIGN_NOTE: Readonly<Record<ResignKind, string>> = {
-  temporary: "The validator stops producing blocks and stops earning. It can be revoked after the network's delay (106 blocks).",
-  permanent: "This cannot be undone. The validator never produces blocks again, and its name stays with this account.",
+  temporary: "A validator that holds a seat keeps it and keeps forging until another validator replaces it. The resignation can be revoked after the network's delay (106 blocks).",
+  permanent: "A validator that holds a seat keeps it and keeps forging until another validator replaces it. The resignation is permanent and the validator's name stays with this account.",
   revoke: "The validator becomes active again, if the network's revoke delay has passed.",
 };
 

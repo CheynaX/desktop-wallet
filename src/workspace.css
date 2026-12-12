@@ -387,7 +387,9 @@
   color: var(--text); background: var(--surface); border: 1px solid var(--border);
 }
 .wallet-actions button svg { color: var(--muted); }
-.wallet-actions button:hover:not(:disabled) { background: var(--surface-high); color: var(--accent); border-color: var(--accent-border); }
+.wallet-actions button:hover:not([aria-disabled="true"]):not(:disabled) { background: var(--surface-high); color: var(--accent); border-color: var(--accent-border); }
+.wallet-actions button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.wallet-actions .wallet-action-note { flex-basis: 100%; color: var(--muted); }
 .wallet-actions .wallet-burn, .wallet-actions .wallet-burn svg { color: var(--red); }
 .wallet-actions .wallet-burn:hover:not(:disabled) { color: var(--red); border-color: var(--red); background: var(--red-soft); }
 @container (max-width: 970px) {

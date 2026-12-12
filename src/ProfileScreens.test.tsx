@@ -37,16 +37,29 @@ test("hidden profile tiles use distinct neutral labels for the profile, avatar a
   fireEvent.click(screen.getByText("Hidden profile 2"));
   expect(onSelect).toHaveBeenCalledWith(second);
   fireEvent.click(screen.getByRole("button", { name: "Rename Hidden profile 1" }));
-  expect(screen.getByLabelText<HTMLInputElement>("Profile name").value).toBe(first.name);
+  const field = screen.getByLabelText<HTMLInputElement>("Profile name");
+  expect(field.value).toBe("");
+  expect(container.innerHTML).not.toContain(first.name);
+  fireEvent.change(field, { target: { value: "New name" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(screen.getByText("Current name").nextElementSibling?.textContent).toBe("Hidden profile 1");
+  expect(container.innerHTML).not.toContain(first.name);
 });
 
 test("a hidden label cannot replace the actual name in an explicit removal confirmation", async () => {
   const profile = summary({ hideName: true });
   const onRemove = vi.fn();
-  render(<ProfileChooser theme="dark" profiles={[profile]} error={null} onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />);
+  const { container } = render(<ProfileChooser theme="dark" profiles={[profile]} error={null} onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />);
   fireEvent.click(screen.getByRole("button", { name: "Remove Hidden profile" }));
+  expect(screen.getByRole("heading", { name: "Remove Hidden profile?" })).toBeTruthy();
+  expect(container.innerHTML).not.toContain(profile.name);
   fireEvent.click(screen.getByRole("button", { name: "Forgot password? Remove from device" }));
-  const field = screen.getByLabelText("Type Savings to confirm removal");
+  const field = screen.getByLabelText("Type the profile name to confirm removal");
+  expect(container.innerHTML).not.toContain(profile.name);
+  fireEvent.click(screen.getByRole("button", { name: "Show name" }));
+  expect(screen.getByLabelText("Type Savings to confirm removal")).toBe(field);
+  fireEvent.click(screen.getByRole("button", { name: "Hide name" }));
+  expect(container.innerHTML).not.toContain(profile.name);
   const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Remove profile" });
   fireEvent.change(field, { target: { value: "Hidden profile" } });
   expect(submit.disabled).toBe(true);

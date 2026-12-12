@@ -484,8 +484,8 @@ export default function App() {
           ...current.profile,
           name: next.profileName,
           avatarId: next.avatarId,
-          backgroundId: next.backgroundId,
-          backgroundMotion: next.backgroundMotion,
+          ...(next.backgroundId !== before.backgroundId ? { backgroundId: next.backgroundId } : {}),
+          ...(next.backgroundMotion !== before.backgroundMotion ? { backgroundMotion: next.backgroundMotion } : {}),
           network: next.network,
           currency: next.currency,
           hideBalances: next.hideBalances,
@@ -822,9 +822,15 @@ export default function App() {
     if (!saved) throw new Error("The profile closed.");
   };
 
-  async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
+  async function saveAppearance(avatarId: string | null, backgroundId: string | null | undefined, backgroundMotion: boolean) {
     if (!activeProfile) return;
-    await persistProfile(latest => ({ ...latest, avatarId, backgroundId, backgroundMotion }));
+    const saved = await persistProfile(latest => ({
+      ...latest,
+      ...(avatarId !== (activeProfile.avatarId ?? null) ? { avatarId } : {}),
+      ...(backgroundId !== activeProfile.backgroundId ? { backgroundId } : {}),
+      ...(backgroundMotion !== (activeProfile.backgroundMotion ?? false) ? { backgroundMotion } : {}),
+    }));
+    if (!saved) throw new Error("The profile closed.");
   }
 
   async function copy(value: string, label = "Copied") {
@@ -1205,7 +1211,7 @@ export default function App() {
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
-          : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
+          : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={activeProfile.backgroundId} backgroundMotion={activeProfile.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
           : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={(oldPw, newPw) => changeProfilePassword(activeProfile.id, oldPw, newPw)} onExit={() => setAction(null)} />
           : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { downloadProfileMetadata(activeProfile); closeLocalData(); }} onExit={closeLocalData} />
           : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} />
@@ -1470,6 +1476,7 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
 
 function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
   const [showMore, setShowMore] = useState(false);
+  const proposalReason = useId();
   const [tab, setTab] = useState<WalletTab>("activity");
   const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
   const displayBalance = (id?: string) => {
@@ -1519,8 +1526,9 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
         <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>
         <button onClick={() => onNavigate("validatorProfile")}><IdCard size={16} /> Validator profile</button>
         {isValidator && <button onClick={() => onNavigate("validatorDashboard")}><Gauge size={16} /> Validator dashboard</button>}
-        {canSign && <button disabled title="Validator proposals are made in the validator portal."><Megaphone size={16} /> Proposal</button>}
+        {canSign && <button type="button" aria-disabled="true" aria-describedby={proposalReason}><Megaphone size={16} /> Proposal</button>}
         {canSign && <button className="wallet-burn" onClick={() => onNavigate("burn")}><Flame size={16} /> Burn</button>}
+        {canSign && <small className="wallet-action-note" id={proposalReason}>Validator proposals are made in the validator portal.</small>}
       </div>}
     </div>
     <div className="wallet-detail-body"><div className="wallet-detail-primary">

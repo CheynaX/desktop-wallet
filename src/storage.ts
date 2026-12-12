@@ -391,7 +391,11 @@ function parseState(raw: unknown): AppState {
 export async function loadAppState(): Promise<AppState> {
   if (isTauri()) return parseState(await invoke("load_app_state"));
   const saved = window.localStorage.getItem(storageKey);
-  return saved ? parseState(JSON.parse(saved)) : emptyState;
+  if (!saved) return emptyState;
+  let parsed: unknown;
+  try { parsed = JSON.parse(saved); }
+  catch { invalid(); }
+  return parseState(parsed);
 }
 
 /**

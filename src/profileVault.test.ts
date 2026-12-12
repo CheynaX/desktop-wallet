@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { anyOpen } from "./keys";
 import { PqError, lockSettled } from "./pqKeys";
-import { PIN_NOT_CHANGED, type ProfileIndex, type UserProfile } from "./storage";
+import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
+import { parseUnlockedProfile, PIN_NOT_CHANGED, type ProfileIndex, type UserProfile } from "./storage";
 
 const tauriMocks = vi.hoisted(() => ({
   isTauri: vi.fn(() => true),
@@ -415,4 +416,15 @@ describe("profileVault in browser preview mode (!isTauri)", () => {
     expect(window.sessionStorage.length).toBe(0);
     expect(tauriMocks.invoke).not.toHaveBeenCalled();
   });
+});
+
+test("a 0.1.10 unlocked profile is read and saved without any new fields", async () => {
+  const unlocked = { profile: vaultFixture.profile, legacyPasswordWalletIds: [] };
+  expect(parseUnlockedProfile(unlocked)).toStrictEqual(unlocked);
+
+  tauriMocks.invoke.mockImplementation(async cmd => cmd === "profile_unlock" || cmd === "profile_save" ? unlocked : undefined);
+  const loaded = await unlockProfileVault(unlocked.profile.id, "test profile passphrase");
+  expect(loaded).toStrictEqual(unlocked);
+  expect(await saveUnlockedProfile(loaded.profile)).toStrictEqual(unlocked);
+  expect(tauriMocks.invoke).toHaveBeenCalledWith("profile_save", { profile: unlocked.profile });
 });

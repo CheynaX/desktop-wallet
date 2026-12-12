@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { APP_VERSION } from "./appVersion";
+import { isNewerVersion } from "./updateCheck";
 
 /** The part of Node's `fs` module used here (the project has no Node types). */
 interface NodeFs {
@@ -17,4 +18,20 @@ test("the version the wallet shows is the one of the installed app, in tauri.con
   const manifest = read("src-tauri/Cargo.toml").replace(/\r\n/g, "\n");
   const own = /^\[package\]\n(?:[^\[]*\n)?version = "([^"]+)"/m.exec(manifest);
   expect(own?.[1]).toBe(APP_VERSION);
+});
+
+test("all package versions match and 0.1.10 clients see an update", () => {
+  const npmPackage = JSON.parse(read("package.json"));
+  const npmLock = JSON.parse(read("package-lock.json"));
+  const cargoLock = read("src-tauri/Cargo.lock").replace(/\r\n/g, "\n");
+  expect(npmPackage.version).toBe(APP_VERSION);
+  expect(npmLock.version).toBe(APP_VERSION);
+  expect(npmLock.packages[""].version).toBe(APP_VERSION);
+  expect(/name = "iceroot-wallet"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]).toBe(APP_VERSION);
+  expect(isNewerVersion(APP_VERSION, "0.1.10")).toBe(true);
+});
+
+test("the Debian package declares the libc version used by the Linux build", () => {
+  const config = JSON.parse(read("src-tauri/tauri.conf.json"));
+  expect(config.bundle.linux.deb.depends).toContain("libc6 (>= 2.39)");
 });

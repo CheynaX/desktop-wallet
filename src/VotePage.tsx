@@ -18,24 +18,27 @@ type Options = Awaited<ReturnType<OperationScreenProps["operations"]["votingOpti
 type Action = "vote" | "withdraw" | null;
 
 export function VotePage(props: VotePageProps) {
-  const [action, setAction] = useState<Action>(null);
   const [revision, setRevision] = useState(0);
+  return <VotePageRead key={revision} {...props} onClose={() => setRevision(n => n + 1)} />;
+}
+
+function VotePageRead({ onClose, ...props }: VotePageProps & { onClose: () => void }) {
+  const [action, setAction] = useState<Action>(null);
   const { value, error, retry } = useOperationRead(props.operations.votingOptions, copy.voteError, action === null ? props.height : undefined);
-  const close = () => { setAction(null); setRevision(n => n + 1); retry(); };
-  if (error || !value) return <section className="panel"><div className="panel-body operation-panel">
-    {error ? <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>
-      : <p role="status">{copy.reading}</p>}
+  const readError = error && <div className="error-banner" role="alert">{error}<button type="button" onClick={retry}>Try again</button></div>;
+  if (!value || (error && action === null)) return <section className="panel"><div className="panel-body operation-panel">
+    {readError || <p role="status">{copy.reading}</p>}
   </div></section>;
 
   const allowed = !value.identity.validator && props.canSign;
-  if (allowed && action === "withdraw") return <WalletOperationFlow {...props} title={copy.withdraw} form={withdrawVote} ready onExit={close}>
+  if (allowed && action === "withdraw") return <>{readError}<WalletOperationFlow {...props} title={copy.withdraw} form={withdrawVote} ready onExit={onClose}>
     <p className="flow-note">{copy.withdrawHelp}</p>
     <div className="operation-withdraw-votes" role="region" aria-label="Vote to withdraw" tabIndex={0}>
       <VoteEntries entries={value.identity.vote} validators={value.validators} />
     </div>
-  </WalletOperationFlow>;
+  </WalletOperationFlow></>;
 
-  return <VoteFlow key={revision} {...props} options={value} allowed={allowed} editing={action === "vote"} onAction={setAction} onExit={close} />;
+  return <>{readError}<VoteFlow {...props} options={value} allowed={allowed} editing={action === "vote"} onAction={setAction} onExit={onClose} /></>;
 }
 
 /** Why Review is not available yet, in words that name the number still missing, or null when the choice is acceptable. */

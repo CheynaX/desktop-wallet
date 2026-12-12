@@ -477,7 +477,7 @@ const TREE_SETS: Record<string, string[]> = {
 const floor = {
   text: ["src-tauri/Cargo.toml", "src-tauri/build.rs", "src-tauri/src/main.rs", "tsconfig.json", "vite.config.ts"],
   json: ["package.json", "src-tauri/tauri.conf.json"],
-  sha256: [".cargo/config.toml", ".github/workflows/production.yml", "package-lock.json", "src-tauri/Cargo.lock"],
+  sha256: [".cargo/config.toml", ".github/workflows/linux-upgrade.yml", ".github/workflows/production.yml", "package-lock.json", "src-tauri/Cargo.lock"],
   /**
    * Names that reach the generated context, the runtime authority, the plugin store, a local protocol,
    * a process, or compile-time text and code; each is checked in the source text (comments and
@@ -576,8 +576,8 @@ const ceiling = {
    * files), `examples/`, `benches/` or `src/bin/`, each of which cargo or tauri-build reads.
    */
   srcTauriPath: /^src-tauri\/(Cargo\.lock|Cargo\.toml|build\.rs|tauri\.conf\.json|src\/(lib|main)\.rs|capabilities\/[a-z0-9-]+\.json|tests\/\w+\.rs)$/,
-  /** Tracked files under .github: the one workflow and the scripts it calls; no second workflow and no local action. */
-  githubPath: /^\.github\/(workflows\/production\.yml|scripts\/[A-Za-z0-9._-]+)$/
+  /** Tracked files under .github: the production and Linux upgrade workflows and the release scripts. */
+  githubPath: /^\.github\/(workflows\/(production|linux-upgrade)\.yml|scripts\/[A-Za-z0-9._-]+)$/
 };
 
 /** What the pins file lacks of the floor, as findings; empty when it keeps all of it. */

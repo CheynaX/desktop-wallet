@@ -123,7 +123,7 @@ test("a wallet whose account is no validator has no Validator page", async ({ pa
   await expect(detail.getByRole("button", { name: "Validator dashboard" })).toHaveCount(0);
   await detail.getByRole("button", { name: "Validator profile" }).click();
   await expect(page.getByRole("heading", { name: "Validator profile", level: 1, exact: true })).toBeVisible();
-  await expect(page.getByText("This wallet's account is not a validator.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Ready to run a validator?" })).toBeVisible();
   await shot(page, "not-a-validator");
 });
 

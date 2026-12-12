@@ -1,0 +1,97 @@
+name: Linux wallet upgrade
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.21.1'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install Linux bundle dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: '1.98.0'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: linux-upgrade
+      - run: npm run tauri -- build --ci --bundles deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: upgrade-test-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-deb:
+    needs: build-deb
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: upgrade-test-deb
+          path: upgrade-package
+      - run: sudo apt-get update
+      - name: Check the package requires glibc 2.39
+        run: |
+          set -euo pipefail
+          deb=(upgrade-package/*.deb)
+          test "${#deb[@]}" -eq 1
+          dpkg-deb -f "${deb[0]}" Depends | grep -F 'libc6 (>= 2.39)'
+      - name: Check that apt refuses the package on Ubuntu 22.04
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          deb=(upgrade-package/*.deb)
+          if LC_ALL=C apt-get --simulate install "./${deb[0]}" > refusal.txt 2>&1; then
+            cat refusal.txt
+            exit 1
+          fi
+          cat refusal.txt
+          grep -F 'Depends: libc6 (>= 2.39)' refusal.txt
+      - name: Upgrade from 0.1.10 and compare the wallet data directory
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          set -euo pipefail
+          url=https://github.com/iceroot-network/desktop-wallet/releases/download/v0.1.10/IceRoot.Wallet_0.1.10_amd64.deb
+          curl --fail --silent --show-error --location --retry 3 "$url" --output ./wallet-0.1.10.deb
+          printf '%s  %s\n' 1a21105199a86cd1f664d3387da247b6d7895eccd21b84ec318a189c78a14bc1 wallet-0.1.10.deb | sha256sum --check -
+          sudo apt-get install -y ./wallet-0.1.10.deb
+          package=$(dpkg-deb -f ./wallet-0.1.10.deb Package)
+          test "$(dpkg-query -W -f='${Version}' "$package")" = '0.1.10'
+
+          data="$HOME/.local/share/network.iceroot.wallet"
+          test ! -e "$data"
+          install -d -m 700 "$data"
+          install -m 600 src/test/fixtures/upgrade-0.1.10/app-state.json "$data/app-state.json"
+          cp -a "$data" "$RUNNER_TEMP/wallet-before-upgrade"
+
+          deb=(upgrade-package/*.deb)
+          test "$(dpkg-deb -f "${deb[0]}" Package)" = "$package"
+          version=$(dpkg-deb -f "${deb[0]}" Version)
+          dpkg --compare-versions "$version" gt 0.1.10
+          sudo apt-get install -y "./${deb[0]}"
+          test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
+          diff -r "$RUNNER_TEMP/wallet-before-upgrade" "$data"

@@ -10,6 +10,9 @@ import { keyOf } from "./test/addresses";
 import { KEYSTORE, KEYSTORE_PHRASE } from "./test/keystore";
 import { testOperationScreen } from "./test/operationScreen";
 import App, { DESCRIPTION_GAP_PX } from "./App";
+import { DEVICE_SETTINGS } from "./deviceSettings";
+import { WalletErrorBoundary } from "./WalletErrorBoundary";
+import upgradeVault from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
 import { anyOpen, lockAll, subscribeLocks } from "./keys";
@@ -17,7 +20,7 @@ import { useOnLock } from "./onLock";
 import { holdKey, isHeld } from "./test/openKey";
 import type { NetworkSetting } from "./network";
 import { PqError } from "./pqKeys";
-import type { UserProfile, WalletReference } from "./storage";
+import { parseUserProfile, type UserProfile, type WalletReference } from "./storage";
 import { formatAmount, loadWalletData } from "./walletData";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
@@ -118,6 +121,9 @@ test("shows only the load error when the local wallet data is refused", async ()
   // The profile chooser, whose controls save and remove, stays closed.
   expect(screen.queryByRole("button", { name: /Create profile/ })).toBeNull();
   expect(screen.getByText(/Invalid wallet reference/)).toBeTruthy();
+  expect(screen.getByText(/existing local file has been left untouched/)).toBeTruthy();
+  expect(testVault.mocks.save).not.toHaveBeenCalled();
+  expect(testVault.mocks.saveTheme).not.toHaveBeenCalled();
 });
 
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
@@ -1110,8 +1116,13 @@ test("a signing wallet offers Account keys from its additional actions and retur
     const wallet = await openWalletActions("Main");
     for (const name of ["Burn", "Swap", "Locks", "Names", "Account keys"]) expect(wallet.getByRole("button", { name })).toHaveProperty("disabled", false);
     const proposal = wallet.getByRole("button", { name: "Proposal" });
-    expect(proposal).toHaveProperty("disabled", true);
-    expect(proposal.title).toBe("Validator proposals are made in the validator portal.");
+    expect(proposal.getAttribute("aria-disabled")).toBe("true");
+    expect(proposal).toHaveProperty("disabled", false);
+    expect(proposal.tabIndex).toBe(0);
+    proposal.focus();
+    expect(document.activeElement).toBe(proposal);
+    const reason = wallet.getByText("Validator proposals are made in the validator portal.");
+    expect(proposal.getAttribute("aria-describedby")).toBe(reason.id);
     fireEvent.click(proposal);
     expect(screen.getByRole("heading", { name: "Main", level: 2 })).toBeTruthy();
     expect(wallet.queryByRole("button", { name: "Multisig" })).toBeNull();
@@ -3196,4 +3207,80 @@ test("manual Lock profile flushes pending queued vault saves before locking", as
   resolveSave();
   await screen.findByRole("button", { name: "Unlock profile" });
   expect(order).toEqual(["save:start", "save:end", "lock"]);
+});
+
+test.each([
+  { sidebar: "1", dev: "1", lock: "15", calendar: "ifc", layout: null, expanded: true, showPeers: true, minutes: "15", selectedCalendar: "IFC" },
+  { sidebar: "yes", dev: "true", lock: "9999", calendar: "x", layout: "{}", expanded: false, showPeers: false, minutes: "5", selectedCalendar: "ISO" },
+])("0.1.10 device preferences load safely ($sidebar, $calendar)", async settings => {
+  localStorage.clear();
+  localStorage.setItem(DEVICE_SETTINGS.sidebarLabels, settings.sidebar);
+  localStorage.setItem(DEVICE_SETTINGS.devMode, settings.dev);
+  localStorage.setItem(DEVICE_SETTINGS.lockMinutes, settings.lock);
+  localStorage.setItem(DEVICE_SETTINGS.calendar, settings.calendar);
+  if (settings.layout) localStorage.setItem(DEVICE_SETTINGS.contactLayout, settings.layout);
+  const orphan = "iceroot.wallet.preview.wallet-reminder";
+  localStorage.setItem(orphan, "1");
+  try {
+    const profile = parseUserProfile(upgradeVault.profile);
+    testVault.seed({ userProfiles: [profile] });
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    const { container } = render(<App />);
+    await unlockFromChooser(profile.name);
+    fireEvent.click(await screen.findByRole("button", { name: "Contacts" }));
+    expect(container.querySelector(".sidebar")?.classList.contains("is-expanded")).toBe(settings.expanded);
+    expect(!!screen.queryByRole("button", { name: "Peers" })).toBe(settings.showPeers);
+    expect(await screen.findByRole("button", { name: "Grid view", pressed: true })).toBeTruthy();
+    expect(screen.getByText("Harbour Freight")).toBeTruthy();
+    expect(localStorage.getItem(DEVICE_SETTINGS.contactLayout)).toBe(settings.layout);
+
+    const choice = await lockChoice();
+    expect(choice.value).toBe(settings.minutes);
+    expect(screen.getByRole("button", { name: settings.selectedCalendar, pressed: true })).toBeTruthy();
+    expect(localStorage.getItem(orphan)).toBe("1");
+    expect(testVault.mocks.save).not.toHaveBeenCalled();
+  } finally { localStorage.clear(); }
+});
+
+test("saving a 0.1.10 profile name preserves its portrait, precise background, motion, wallets and contacts", async () => {
+  const profile = parseUserProfile(upgradeVault.profile);
+  testVault.seed({ userProfiles: [profile] });
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const { container } = render(<App />);
+  await unlockFromChooser(profile.name);
+  fireEvent.click(await screen.findByRole("button", { name: "Profile" }));
+  expect(container.querySelector(".wallet-backdrop-fjord.has-background-motion")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Rainy Day Savings" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(testVault.lastSavedProfile()).toStrictEqual({ ...profile, name: "Rainy Day Savings" }));
+
+  testVault.mocks.save.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Customize" }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose background" }));
+  expect(screen.getByRole("radio", { name: "Fjord" })).toHaveProperty("checked", true);
+  fireEvent.click(screen.getByRole("button", { name: "Save appearance" }));
+  await screen.findByText("Made yours.");
+  expect(testVault.mocks.save).not.toHaveBeenCalled();
+});
+
+test("a corrupt encrypted vault shows its unlock error inline and stays locked", async () => {
+  testVault.mocks.unlock.mockRejectedValueOnce(new PqError("VaultCorrupt", "The encrypted profile vault could not be read."));
+  render(<WalletErrorBoundary><App /></WalletErrorBoundary>);
+  await unlockFromChooser();
+  expect((await screen.findByRole("alert")).textContent).toContain("The encrypted profile vault could not be read.");
+  expect(screen.getByRole("button", { name: "Unlock profile" })).toBeTruthy();
+  expect(screen.queryByText("The wallet screen could not be opened.")).toBeNull();
+  expect(testVault.mocks.save).not.toHaveBeenCalled();
+});
+
+test("a fresh install starts onboarding with Alpine selected", async () => {
+  testVault.seed({ userProfiles: [] });
+  localStorage.clear();
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+  fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
+  fireEvent.change(screen.getByLabelText("Profile name"), { target: { value: "Home" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByRole("radio", { name: "Alpine" })).toHaveProperty("checked", true);
+  expect(testVault.mocks.save).not.toHaveBeenCalled();
 });

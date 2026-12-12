@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { AvatarPicker, avatarOptions } from "./Avatar";
 import { BackgroundPicker, WalletBackdrop, backgroundOptions } from "./Background";
-import { validAvatarId, validBackgroundId } from "./storage";
+import { AppearanceFlow } from "./AppearanceFlow";
+import { resolveBackground } from "./scenery";
+import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
+import { parseUserProfile, validAvatarId, validBackgroundId } from "./storage";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -30,8 +33,14 @@ test("retired backgrounds open with a corresponding landscape without modifying 
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Fjord" }).checked).toBe(true);
   expect(container.querySelector(".wallet-backdrop-fjord .scenic-panorama")).toBeTruthy();
   expect(onChange).not.toHaveBeenCalled();
-  for (const id of ["roots", "glacier", "contours", "stars", "crystal", "aurora", "icefall", "frost", "tides", "orbit", "halo"]) {
+  const scenes = {
+    roots: "alpine", glacier: "fjord", contours: "cedar", stars: "borealis", crystal: "fjord", plain: "plain",
+    aurora: "borealis", icefall: "alpine", frost: "alpine", tides: "tide", orbit: "borealis", halo: "daybreak",
+  };
+  for (const [id, scene] of Object.entries(scenes)) {
     expect(validBackgroundId(id)).toBe(true);
+    expect(parseUserProfile({ ...vaultFixture.profile, backgroundId: id }).backgroundId).toBe(id);
+    expect(resolveBackground(id).id).toBe(scene);
   }
   expect(validBackgroundId("../../wallpaper")).toBe(false);
 });
@@ -44,4 +53,27 @@ test("landscape motion obeys the operating system and changing back to Plain rem
   rerender(<WalletBackdrop backgroundId="plain" motion />);
   expect(container.querySelector(".scenic-panorama")).toBeNull();
   expect(container.querySelector(".wallet-backdrop-plain")).toBeTruthy();
+});
+
+test("a stored Roots background displays Alpine without changing the setting", () => {
+  const { container } = render(<WalletBackdrop backgroundId="roots" />);
+  expect(container.querySelector(".wallet-backdrop-alpine")).toBeTruthy();
+});
+
+test.each([
+  { change: "none", expected: undefined },
+  { change: "avatar", expected: [null, "roots", true] },
+  { change: "scene", expected: ["avatar-07", "fjord", true] },
+  { change: "return", expected: undefined },
+])("appearance preserves Roots unless a different scene is chosen ($change)", async ({ change, expected }) => {
+  const onSave = vi.fn(async () => {});
+  render(<AppearanceFlow name="North Shore Savings" avatarId="avatar-07" backgroundId="roots" backgroundMotion
+    onSave={onSave} onPreview={vi.fn()} onExit={vi.fn()} />);
+  if (change === "avatar") fireEvent.click(screen.getByRole("button", { name: "Use initials" }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose background" }));
+  if (change === "scene" || change === "return") fireEvent.click(screen.getByRole("radio", { name: "Fjord" }));
+  if (change === "return") fireEvent.click(screen.getByRole("radio", { name: "Alpine" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save appearance" }));
+  await screen.findByText("Made yours.");
+  expect(onSave.mock.calls).toEqual(expected ? [expected] : []);
 });
