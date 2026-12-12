@@ -549,6 +549,9 @@ const ceiling = {
   allowedCfg: [
     '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]',
     "#[cfg(not(unix))]",
+    '#[cfg(target_os = "linux")]',
+    '#[cfg(target_os = "macos")]',
+    '#[cfg(target_os = "windows")]',
     "#[cfg(test)]",
     "#[cfg(unix)]",
     "#[cfg_attr(mobile, tauri::mobile_entry_point)]"
@@ -1142,7 +1145,11 @@ function rustFindings(sources: string[]): string[] {
   const rules = pins.rust;
   const allowedMacros = new Set(rules.allowedMacros);
   const allowedAttributes = new Set(rules.allowedAttributes);
-  const allowedCfg = new Set(rules.allowedCfg.map(attribute => rustTokens(attribute).join(" ")));
+  // Keep the literal values in cfg attributes, including the exact platform for each proxy resolver.
+  const allowedCfg = new Set(rules.allowedCfg.map(attribute => {
+    const { code, strings } = lexRust(attribute);
+    return JSON.stringify([tokens(code), strings]);
+  }));
   const allowedDerives = new Set(rules.allowedDerives);
   const crateRoots = new Set(rules.crateRoots);
   const findings: string[] = [];
@@ -1159,8 +1166,11 @@ function rustFindings(sources: string[]): string[] {
   // Code outside comments and literals is ASCII, so no name is spelled with look-alike or
   // normalised characters.
   if (!/^[\x00-\x7f]*$/.test(code)) findings.push("code: non-ASCII");
-  for (const value of lexed.flatMap(file => file.strings)) if (rules.pluginLiterals.includes(value)) findings.push(`literal: ${value}`);
+  const strings = lexed.flatMap(file => file.strings);
+  let literal = 0;
+  for (const value of strings) if (rules.pluginLiterals.includes(value)) findings.push(`literal: ${value}`);
   all.forEach((token, i) => {
+    if (token === '""') literal++;
     const next = all[i + 1];
     if (token === "open" && next === "::") findings.push("code: open::");
     if (/^[A-Za-z_]\w*$/.test(token) && !keywords.has(token) && next === "!" && /^[([{]$/.test(all[i + 2] ?? "") && !allowedMacros.has(token)) {
@@ -1179,8 +1189,10 @@ function rustFindings(sources: string[]): string[] {
       const end = body.findIndex(part => part === "(" || part === "=");
       const name = (end < 0 ? body : body.slice(0, end)).join("");
       if (!allowedAttributes.has(name)) findings.push(`attribute: ${attribute.join(" ")}`);
-      else if ((name === "cfg" || name === "cfg_attr") && !allowedCfg.has(attribute.join(" "))) findings.push(`attribute: ${attribute.join(" ")}`);
-      else if (name === "derive" && body.slice(2, -1).some(part => part !== "," && !allowedDerives.has(part))) findings.push(`attribute: ${attribute.join(" ")}`);
+      else if (name === "cfg" || name === "cfg_attr") {
+        const values = strings.slice(literal, literal + attribute.filter(token => token === '""').length);
+        if (!allowedCfg.has(JSON.stringify([attribute, values]))) findings.push(`attribute: ${attribute.join(" ")}`);
+      } else if (name === "derive" && body.slice(2, -1).some(part => part !== "," && !allowedDerives.has(part))) findings.push(`attribute: ${attribute.join(" ")}`);
     }
   });
   if (all.filter(token => token === "mod").length > 1) findings.push("module: more than one");
@@ -1588,6 +1600,12 @@ function capabilityProblems(file: string, capability: unknown): string[] {
   return found;
 }
 
+// Each desktop target may use only its pinned system proxy API.
+const PROXY_DEPENDENCIES = new Map([
+  [`[target.'cfg(target_os = "linux")'.dependencies]`, 'gio = "=0.18.4"'],
+  [`[target.'cfg(target_os = "macos")'.dependencies]`, 'system-configuration = "=0.8.0"'],
+  [`[target.'cfg(target_os = "windows")'.dependencies]`, 'windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectivity"] }'],
+]);
 const CARGO_TABLES = ["package", "lib", "build-dependencies", "dependencies", "dev-dependencies", "patch.crates-io"];
 /**
  * The SDK's Tauri plugin and the crates it builds on, vendored in this repository so that it builds on its
@@ -1650,7 +1668,7 @@ const featureNames = (value: string) =>
 /**
  * Refuses, in Cargo.toml, what no pins edit may add: a table other than [package], [lib],
  * [build-dependencies], [dependencies], [dev-dependencies] and the one `[patch.crates-io]` of the vendored
- * node crates (no `[target]`, other `[patch]`, `[replace]`,
+ * node crates, plus the platform proxy dependencies (no other `[target]` or `[patch]`, no `[replace]`,
  * `[workspace]`, `[features]`, `[[bin]]` or `[[test]]` table); a [package] key outside the seven
  * listed here, so no `build`, `links`, `workspace` and none of autobins, autoexamples, autotests,
  * autobenches or autolib (cargo-targets.html:433-449); a [lib] key other than `name` and
@@ -1672,11 +1690,21 @@ function cargoLineProblems(text: string): string[] {
       continue;
     }
     if (line === "" || line.startsWith("#")) continue;
+    if (PROXY_DEPENDENCIES.has(line)) {
+      if (!seen.includes("dependencies") || seen.includes(line)) found.push(`Cargo.toml: table ${line}`);
+      seen.push(line);
+      table = line;
+      continue;
+    }
     const header = /^\[([a-z-]+(?:\.[a-z-]+)?)\]$/.exec(line);
     if (header) {
       if (!CARGO_TABLES.includes(header[1]) || seen.includes(header[1]) || (seen.length === 0 && header[1] !== "package")) found.push(`Cargo.toml: table ${line}`);
       seen.push(header[1]);
       table = header[1];
+      continue;
+    }
+    if (table && PROXY_DEPENDENCIES.has(table)) {
+      if (line !== PROXY_DEPENDENCIES.get(table)) found.push(`Cargo.toml: proxy dependency ${line}`);
       continue;
     }
     const pair = /^([a-z][a-z0-9_-]*) = (.+)$/.exec(line);
@@ -2550,6 +2578,7 @@ describe("the Rust sources", () => {
   });
 
   test("no Rust source reaches the context, the authority, the plugin store or a process another way", () => {
+    expect(rustFindings(['#[cfg(target_os = "android")] fn f() {}'])).not.toEqual([]);
     expect(unacceptedFindings(appSources(), pins.rust.acceptedFindings)).toEqual([]);
   });
 
@@ -3414,6 +3443,8 @@ describe("the tree, and the structural rules", () => {
       ["tauri devtools", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", features = ["devtools"] }')],
       ["tauri-build codegen", cargo('tauri-build = { version = "=2.6.3", features = [] }', 'tauri-build = { version = "=2.6.3", features = ["codegen"] }')],
       ["autobins", cargo('rust-version = "1.88"', 'rust-version = "1.88"\nautobins = false')],
+      ["another Linux dependency", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "=0.18.4"\nextra = "1"`)],
+      ["an unpinned GIO version", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "0.18"`)],
       ["a target table", cargo('tempfile = "3"', 'tempfile = "3"\n\n[target.\'cfg(windows)\'.dependencies]\nwindows = "0.61"')],
       ["a dotted key", cargo('tempfile = "3"', 'tempfile = "3"\nextra.path = "../extra"')],
       ["[lib] path", cargo('crate-type = ["staticlib", "cdylib", "rlib"]', 'crate-type = ["staticlib", "cdylib", "rlib"]\npath = "tests/x.rs"')],
@@ -3555,7 +3586,7 @@ describe("the tree, and the structural rules", () => {
       ["an emoji with U+FE0F", digest("# \u26A0\uFE0F\n")]
     ];
     expect(forbidden.filter(([, problems]) => problems.length === 0).map(([name]) => name)).toEqual([]);
-    expect(forbidden.length).toBe(227);
+    expect(forbidden.length).toBe(229);
     expect(new Set(forbidden.map(([name]) => name)).size).toBe(forbidden.length);
 
     // Forms the rules leave to the pins and their review give no finding.
