@@ -4,6 +4,8 @@ import type { WalletPlatform } from "../shared/wallet-ops/platform";
 import { exactAmount } from "../shared/wallet-ops/pqOperations";
 import { nativeTicker } from "../shared/wallet-ops/ticker";
 import { TransferSession } from "../shared/wallet-ops/transferSession";
+import { votePlatform, type VoteRefusal } from "../voteAttestation";
+import type { VoteCandidate } from "../validatorReads";
 import { FUNDED_ADDRESS } from "./heartwoodReplay";
 
 export const transactionId = "1".repeat(64);
@@ -46,8 +48,9 @@ export function testOperationScreen(details: Record<string, unknown>, chain: key
         assetBalances: vi.fn(),
         identity: vi.fn(),
         votingOptions: vi.fn(),
-        session: (onSent: () => void) => new TransferSession({
-          platform, pin, profileId: "profile", wallet: { address: FUNDED_ADDRESS },
+        votingValidators: vi.fn(async (): Promise<VoteCandidate[]> => []),
+        session: (onSent: () => void, onVoteRefusal?: VoteRefusal) => new TransferSession({
+          platform: onVoteRefusal ? votePlatform(platform, onVoteRefusal) : platform, pin, profileId: "profile", wallet: { address: FUNDED_ADDRESS },
           keyHandle: () => 2, addressCheck: () => null, reader: null, onSent,
         }),
       },

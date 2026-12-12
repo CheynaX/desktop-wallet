@@ -14,16 +14,16 @@
 use std::sync::Arc;
 
 use iceroot_sdk::Profile;
-use iceroot_sdk::api::v2::{Submission, Unchecked};
+use iceroot_sdk::api::v2::{Invalid, Refusal, Submission, Unchecked};
 use iceroot_sdk::api::{CheckedRelay, HttpClient, Relay, V2SendError};
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::BindingError;
 use iceroot_sdk_bindings::id::chain::{FeeScheduleHandle, IdChainHandle};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::signing::check_token;
-use iceroot_sdk_id::relay;
+use iceroot_sdk_id::{IdAddress, relay};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::state::{Iceroot, Page};
@@ -393,26 +393,16 @@ impl Link {
             let invalid = answer.invalid.iter().find(|entry| {
                 entry.index == 0 && entry.transaction_identifier.as_ref().is_none_or(&theirs)
             });
-            if excess.is_none() && invalid.is_none() {
+            let details = if let Some(reason) = excess {
+                json!({ "reason": reason })
+            } else if let Some(entry) = invalid {
+                invalid_details(entry, self.hrp)
+            } else {
                 return Err(BindingError::new(
                     "BadResponse",
                     "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
                 )
                 .into());
-            }
-            // A refusal of the transaction's own: the node's stable code (`bad_nonce`,
-            // `fee_below_floor` and the like), bounded and escaped by the SDK's reader, never
-            // the node's text.
-            let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
-            let reason = excess
-                .clone()
-                .or_else(|| refusal.clone())
-                .unwrap_or_else(|| "refused".to_owned());
-            let details = match refusal {
-                Some(refusal) if excess.is_none() => {
-                    json!({ "reason": reason, "refusal": refusal })
-                }
-                _ => json!({ "reason": reason }),
             };
             return Err(BindingError::with_details(
                 "NotSent",
@@ -423,4 +413,62 @@ impl Link {
         }
         Ok(ours(&answer.broadcast))
     }
+}
+
+/// Keep the stable refusal code and, when supplied, a validator name or an address on this chain.
+/// The relay's descriptive text never crosses the bridge.
+fn invalid_details(entry: &Invalid, hrp: Hrp) -> Value {
+    let refusal = entry.refusal();
+    let code = refusal.code();
+    if refusal == Refusal::ValidatorOffline {
+        let field = |key: &str| entry.error.details.get(key).and_then(Value::as_str);
+        let name = ["validator_name", "name", "validator"]
+            .into_iter()
+            .filter_map(field)
+            .find(|s| (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase()));
+        let address = || {
+            ["validator_address", "address", "validator"]
+                .into_iter()
+                .filter_map(field)
+                .filter(|s| s.len() <= 90)
+                .find_map(|s| IdAddress::parse(s, hrp).ok())
+                .map(|address| address.to_text(hrp))
+        };
+        if let Some(validator) = name.map(str::to_owned).or_else(address) {
+            return json!({ "reason": code, "refusal": code, "validator": validator });
+        }
+    }
+    json!({ "reason": code, "refusal": code })
+}
+
+#[test]
+fn only_offline_refusals_carry_a_checked_validator_identity() -> serde_json::Result<()> {
+    let details = |fields| -> serde_json::Result<Value> {
+        let entry = serde_json::from_value(json!({
+            "index": 0,
+            "error": { "code": 3000, "message": "transaction_refused", "retriable": false, "details": fields }
+        }))?;
+        Ok(invalid_details(&entry, Hrp::Tice))
+    };
+    let code = "validator_offline";
+    let bare = json!({ "reason": code, "refusal": code });
+    assert_eq!(details(json!({ "refusal": code }))?, bare);
+    assert_eq!(
+        details(json!({ "refusal": code, "validator": "alder", "extra": "ignored" }))?,
+        json!({ "reason": code, "refusal": code, "validator": "alder" })
+    );
+    let address = IdAddress::ZERO.to_text(Hrp::Tice);
+    assert_eq!(
+        details(json!({ "refusal": code, "name": "bad name", "address": address }))?,
+        json!({ "reason": code, "refusal": code, "validator": address })
+    );
+    assert_eq!(
+        details(json!({ "refusal": code, "validator": IdAddress::ZERO.to_text(Hrp::Ice) }))?,
+        bare
+    );
+    assert_eq!(
+        details(json!({ "refusal": "bad_nonce", "validator": "alder" }))?,
+        json!({ "reason": "bad_nonce", "refusal": "bad_nonce" })
+    );
+    Ok(())
 }

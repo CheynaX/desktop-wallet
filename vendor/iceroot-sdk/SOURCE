@@ -93,6 +93,8 @@ Edits to the copied files:
   taken by the plugin as target-specific dependencies for Windows only (Cargo wants one source path for one
   dependency name, so the Windows crate has its own name and src/lib.rs gives it the name heartwood_keystore
   there). The Windows crates depend on windows-sys 0.61, which src-tauri/Cargo.lock already holds.
+- crates/tauri-plugin-iceroot/src/link.rs preserves an optional validator name or verified network
+  address on validator_offline refusals and tests which details reach the wallet.
   Nothing else in the sources is changed from the SDK commit above.
 
 Check: from the SDK checkout at the commit above,

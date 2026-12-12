@@ -96,6 +96,23 @@
 .vote-review code { font: 12px/1.5 var(--mono); user-select: text; overflow-wrap: anywhere; }
 .vote-footnote { color: var(--muted); font-size: 13px; padding-bottom: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .vote-review + .flow-actions { margin: 0; padding-top: 16px; }
+.vote-unconfirmed { color: var(--ir-color-warning, var(--text)); }
+.vote-alert {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  border-left: 3px solid var(--ir-color-warning, var(--text));
+  padding: 8px 12px;
+  background: var(--surface-high);
+  color: var(--text);
+  line-height: 1.45;
+  font-size: 14px;
+}
+.vote-alert span { flex: 1 1 240px; overflow-wrap: anywhere; }
+.vote-alert .button { min-height: 34px; font-size: 14px; padding: 7px 12px; }
+.vote-review .vote-alert { margin-bottom: 14px; }
 @container (max-width: 710px) {
   .vote-stack { display: none; }
   .vote-overview { grid-template-columns: 120px 1.2fr 1fr; }

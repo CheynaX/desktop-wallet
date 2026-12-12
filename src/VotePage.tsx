@@ -8,6 +8,8 @@ import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { VoteEntries, WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorTable } from "./ValidatorTable";
+import { refusedVote } from "./voteAttestation";
+import { VoteAlert } from "./VoteReview";
 import { formatAmount, safeText } from "./walletData";
 import "./wallet-operations.css";
 
@@ -63,12 +65,44 @@ function shareRange(entries: readonly VoteEntry[]) {
 function VoteFlow(props: VotePageProps & {
   options: Options; editing: boolean; allowed: boolean; onAction: (action: Action) => void; onExit: () => void;
 }) {
-  const { options: { validators, rules, identity }, wallet, editing, allowed, onAction, onExit } = props;
+  const { options: { validators: listed, rules, identity }, wallet, editing, allowed, onAction, onExit } = props;
+  const [checked, setChecked] = useState<Options["validators"] | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const validators = checked ?? listed;
   const view = wallet?.data.wallets.find(item => item.ref.id === wallet.selectedWalletId);
   const vote = useVoteForm(rules, validators);
   const eligible = new Set(validators.map(v => v.name));
   const current = identity.vote.filter(entry => eligible.has(entry.validator));
   const names = editing ? vote.names : current.map(entry => entry.validator);
+  const flagged = names.filter(name => validators.some(item => item.name === name && item.noAttestation));
+  const remove = () => change(names.filter(name => !flagged.includes(name)));
+
+  // Refresh only the warnings. Neither a changed list nor a failed read may
+  // change the validators or addresses in an open draft.
+  async function refresh() {
+    const latest = await props.operations.votingValidators();
+    const byName = new Map(latest.map(item => [item.name, item]));
+    return validators.map(item => {
+      const fresh = byName.get(item.name);
+      return fresh?.address === item.address ? fresh : item;
+    });
+  }
+  async function refused(validator: unknown, signedNames: readonly string[]) {
+    const identified = signedNames.length === 1 || validators.some(item =>
+      signedNames.includes(item.name) && (item.name === validator || item.address === validator));
+    const latest = identified ? validators : await refresh().catch(() => validators);
+    const result = refusedVote(validator, signedNames, latest);
+    setChecked(latest.map(item => result.flagged.includes(item.name) ? { ...item, noAttestation: true } : item));
+    return result.message;
+  }
+  async function recheck() {
+    try {
+      setChecked(await refresh());
+      setRefreshFailed(false);
+    } catch {
+      setRefreshFailed(true);
+    }
+  }
   const ready = editing && vote.problem === null && vote.names.length > 0;
   const guidanceId = useId();
   const guidance = editing ? voteGuidance(names.length, rules, vote.problem) : null;
@@ -121,7 +155,8 @@ function VoteFlow(props: VotePageProps & {
     {!validators.length && <p>{copy.noValidators}</p>}
     <ValidatorTable directory={wallet?.data.validators ?? []} candidates={validators}
       net={wallet?.net} current={identity.vote} hideBalances={wallet?.hideBalances}
-      choice={{ names, maximum: rules.maxEntries, change: allowed ? change : undefined }}
+      choice={{ names, maximum: rules.maxEntries, change: allowed ? change : undefined,
+        warning: allowed && <VoteAlert flagged={flagged} remove={remove} /> }}
       actions={allowed && actions} />
     <div className="vt-context">
       <p>From <strong>{safeText(props.walletName)}</strong> · Choose {rules.minEntries}–{rules.maxEntries} validators. {copy.voteHelp}</p>
@@ -134,7 +169,7 @@ function VoteFlow(props: VotePageProps & {
   </div>;
   if (!allowed) return page;
   return <WalletOperationFlow {...props} title={copy.voteTitle} form={vote.form} ready={ready}
-    voteTable={{ validators, replacesVote: identity.vote.length > 0 }}>
+    voteTable={{ validators, replacesVote: identity.vote.length > 0, flagged, remove, refused, recheck, refreshFailed }}>
     {page}
   </WalletOperationFlow>;
 }
