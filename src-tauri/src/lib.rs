@@ -8141,6 +8141,8 @@ mod tests {
         let raw = hex::encode(public.as_bytes());
         let id = hex::encode(&public.key_id().0);
         let rules = TxRules::default();
+        // Each transaction advances its account's confirmed sequence by one.
+        let next = |confirmed: u64| confirmed.checked_add(1).unwrap();
         let file = |nonce, chain_id| {
             let scope = SigningScope {
                 chain: ChainIdentity {
@@ -8160,7 +8162,7 @@ mod tests {
                 nonce,
             )
             .unwrap();
-            let builder = Builder::new(maker, 1, Amount::ZERO, &scope, &rules);
+            let builder = Builder::new(maker, next(nonce), Amount::ZERO, &scope, &rules);
             let witness = builder
                 .sign_offer(
                     &offer,
@@ -8181,14 +8183,16 @@ mod tests {
             })
             .to_string()
         };
+        let first_take = next(0);
         let first = file(0, 17668);
-        assert!(verified_swap(&first, None, None, 1).is_some());
-        assert!(verified_swap(&first, Some(&raw), Some(&id), 1).is_none());
-        assert!(verified_swap(&file(0, 27668), None, None, 1).is_none());
+        assert!(verified_swap(&first, None, None, first_take).is_some());
+        assert!(verified_swap(&first, Some(&raw), Some(&id), first_take).is_none());
+        assert!(verified_swap(&file(0, 27668), None, None, first_take).is_none());
+        let later_take = next(first_take);
         let large = file(9_007_199_254_740_993, 17668);
-        assert!(verified_swap(&large, Some(&raw), Some(&id), 2).is_some());
-        assert!(verified_swap(&large, None, None, 2).is_none());
-        assert!(verified_swap(&large, Some(&raw), Some(&"00".repeat(32)), 2).is_none());
+        assert!(verified_swap(&large, Some(&raw), Some(&id), later_take).is_some());
+        assert!(verified_swap(&large, None, None, later_take).is_none());
+        assert!(verified_swap(&large, Some(&raw), Some(&"00".repeat(32)), later_take).is_none());
         for bad in [
             large.replacen('{', "{\"makerNonce\":0,", 1),
             large.replacen('{', "{\"extra\":false,", 1),
@@ -8198,7 +8202,7 @@ mod tests {
             large.replace("\"witness\":\"", "\"witness\":\"00"),
             " ".repeat(16_385),
         ] {
-            assert!(verified_swap(&bad, Some(&raw), Some(&id), 2).is_none());
+            assert!(verified_swap(&bad, Some(&raw), Some(&id), later_take).is_none());
         }
     }
 

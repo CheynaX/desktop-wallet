@@ -151,7 +151,7 @@ test("authentication, exact envelope, digest, canonical encoding, duplicate keys
     await expect(session.open(e.link, account)).rejects.toThrow();
   }
   for (const edit of [(s: string) => " " + s, (s: string) => "\ufeff" + s,
-    (s: string) => s.replace("{", '{"version":1,'), (s: string) => s.replace(/"digest":"\w+"/, '"digest":"' + random() + '"')]) {
+    (s: string) => '{"version":1,' + s.slice(1), (s: string) => s.replace(/"digest":"\w+"/, '"digest":"' + random() + '"')]) {
     const e = await exchange({}, edit);
     await expect(session.open(e.link, account)).rejects.toThrow();
   }
@@ -218,7 +218,7 @@ test("a duplicate relay field, failed claim, or cancellation during retrieval or
   const session = new SwapSession();
   await connect(session);
   const bad = await exchange(signRequest);
-  bad.responses.request = bad.responses.request.replace("{", '{"packet":"x",');
+  bad.responses.request = '{"packet":"x",' + bad.responses.request.slice(1);
   await expect(session.open(bad.link, account)).rejects.toThrow();
   const action = vi.fn(async () => offer);
   for (const response of ['{"claimed":true,"claimed":true}', '{"claimed":true,"extra":0}', '{"claimed":false}', '{"claimed":1}']) {
