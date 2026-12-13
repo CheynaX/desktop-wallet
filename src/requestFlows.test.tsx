@@ -225,21 +225,6 @@ test("time-lock scheduling rejects skipped local hours, offers both UTC offsets 
       "UTC-05:00 (2027-11-07 06:30 UTC)",
     ]);
 
-    fireEvent.change(offsetSelect, { target: { value: "-240" } });
-    expect(review.disabled).toBe(false);
-    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
-
-    fireEvent.change(offsetSelect, { target: { value: "-300" } });
-    expect(review.disabled).toBe(false);
-    expect(screen.getByText(/Opens 2027-11-07 06:30 UTC/)).toBeTruthy();
-
-    // Switching to explicit UTC mode converts to 06:30 UTC and drafts the exact slot for 05:30 UTC when edited.
-    fireEvent.click(screen.getByRole("button", { name: "UTC" }));
-    const utcInput = screen.getByLabelText("Opens at (UTC)") as HTMLInputElement;
-    expect(utcInput.value).toBe("2027-11-07T06:30");
-    fireEvent.change(utcInput, { target: { value: "2027-11-07T05:30" } });
-    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
-    const expectedSlot = slotFor("2027-11-07T05:30:00Z");
     const origCmd = made.command.getMockImplementation();
     made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
       if (name === "id_draft_time_lock_transfer") {
@@ -247,7 +232,7 @@ test("time-lock scheduling rejects skipped local hours, offers both UTC offsets 
         return {
           draft: 9,
           preview: JSON.stringify({
-            id: "cc".repeat(32), kind: "time-lock-transfer", sender: FUNDED_ADDRESS, fee: "1000", nonce: "1",
+            id: "cc".repeat(32), kind: "time-lock-transfer", sender: FUNDED_ADDRESS, fee: "1000", feeFloor: "1000", nonce: "1",
             memo: "", chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
             operation: { asset: "0".repeat(64), entries },
           }),
@@ -256,9 +241,37 @@ test("time-lock scheduling rejects skipped local hours, offers both UTC offsets 
       }
       return origCmd ? origCmd(name, args) : undefined;
     }) as never);
+
+    fireEvent.change(offsetSelect, { target: { value: "-240" } });
+    expect(review.disabled).toBe(false);
+    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
     fireEvent.click(review);
     await screen.findByRole("button", { name: "Sign and send" });
-    const draftCall = made.command.mock.calls.find(call => call[0] === "id_draft_time_lock_transfer");
+    const earlierDraft = made.command.mock.calls.filter(call => call[0] === "id_draft_time_lock_transfer").at(-1);
+    expect(JSON.parse(String((earlierDraft![1] as Record<string, unknown>)["entries"]))[0].unlockSlot).toBe(slotFor("2027-11-07T05:30:00Z"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+    await screen.findByLabelText("UTC offset for repeated time");
+
+    fireEvent.change(screen.getByLabelText("UTC offset for repeated time"), { target: { value: "-300" } });
+    expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/Opens 2027-11-07 06:30 UTC/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByRole("button", { name: "Sign and send" });
+    const laterDraft = made.command.mock.calls.filter(call => call[0] === "id_draft_time_lock_transfer").at(-1);
+    expect(JSON.parse(String((laterDraft![1] as Record<string, unknown>)["entries"]))[0].unlockSlot).toBe(slotFor("2027-11-07T06:30:00Z"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+    await screen.findByLabelText("Opens at");
+
+    // Switching to explicit UTC mode converts to 06:30 UTC and drafts the exact slot for 05:30 UTC when edited.
+    fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+    const utcInput = screen.getByLabelText("Opens at (UTC)") as HTMLInputElement;
+    expect(utcInput.value).toBe("2027-11-07T06:30");
+    fireEvent.change(utcInput, { target: { value: "2027-11-07T05:30" } });
+    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
+    const expectedSlot = slotFor("2027-11-07T05:30:00Z");
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByRole("button", { name: "Sign and send" });
+    const draftCall = made.command.mock.calls.filter(call => call[0] === "id_draft_time_lock_transfer").at(-1);
     expect(draftCall).toBeTruthy();
     const draftedEntries = JSON.parse(String((draftCall![1] as Record<string, unknown>)["entries"]));
     expect(draftedEntries[0].unlockSlot).toBe(expectedSlot);
