@@ -144,7 +144,7 @@ test("importing a wallet takes the typed phrase once, checks it natively and sea
   // No phrase is made for an import.
   expect(fake.phrases).toHaveLength(2);
   expect(fake.discard).not.toHaveBeenCalled();
-  fireEvent.change(await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: typed } });
+  fireEvent.change(await screen.findByLabelText("Word 1 of 24"), { target: { value: typed } });
   await waitFor(() => expect((screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   await screen.findByRole("heading", { name: "Name and save" });
@@ -166,10 +166,10 @@ test("importing a wallet takes the typed phrase once, checks it natively and sea
 });
 
 test("an import with a phrase the plugin does not accept cannot continue, and shows its reason", async () => {
-  fake.problem.mockResolvedValue("Check the words and their order: this is not a valid recovery phrase.");
+  fake.problem.mockResolvedValue("The recovery phrase checksum failed. Check each word and its position against your backup.");
   render(<CreateWalletFlow theme="dark" profileId="profile-1" mode="import" onFinish={vi.fn(async () => {})} onExit={() => {}} />);
-  fireEvent.change(await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: "abandon ability able" } });
-  await screen.findByText("Check the words and their order: this is not a valid recovery phrase.");
+  fireEvent.change(await screen.findByLabelText("Word 1 of 24"), { target: { value: WORDS } });
+  await screen.findByText("The recovery phrase checksum failed. Check each word and its position against your backup.");
   expect((screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement).disabled).toBe(true);
   expect(fake.typed).not.toHaveBeenCalled();
 });

@@ -120,6 +120,28 @@ impl Wallet {
 }
 
 #[test]
+fn recovery_word_fields_use_the_native_length_list_and_checksum_rules() {
+    let dir = tempfile::tempdir().expect("a data directory");
+    let app = wallet(dir.path(), "http://127.0.0.1:1/api", None, None, None);
+    let check = |count: usize, last: &str| {
+        let phrase = "abandon ".repeat(count - 1) + last;
+        let result = app.ok("phrase_check", json!({ "text": bytes(&phrase) }));
+        serde_json::from_str::<Value>(result.as_str().unwrap()).unwrap()
+    };
+    // Zero-entropy test vectors for each BIP39 length.
+    for (count, last) in [(18, "agent"), (21, "admit"), (24, "art")] {
+        assert_eq!(check(count, last), json!({"ok": true, "words": count}));
+        assert_eq!(check(count, "abandon")["reason"], "checksum");
+        let typo = check(count, "zzz");
+        assert_eq!(typo["reason"], "unknown-word");
+        assert_eq!(typo["position"], count);
+    }
+    for (count, last) in [(12, "about"), (15, "address")] {
+        assert_eq!(check(count, last)["reason"], "too-short");
+    }
+}
+
+#[test]
 fn a_phrase_wallet_is_sealed_exported_wiped_and_restored_to_the_same_address() {
     let dir = tempfile::tempdir().expect("a data directory");
     let first = wallet(dir.path(), "http://127.0.0.1:1/api", None, None, None);

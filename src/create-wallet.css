@@ -4,12 +4,6 @@
 .create-wallet-ack.selected { border-color: var(--accent-border); background: var(--accent-soft); }
 .create-wallet-ack input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); }
 
-.verify-blurred { filter: blur(5px); user-select: none; }
-.phrase-grid li.verify-open { border: 1px dashed var(--accent-border); background: transparent; }
-.verify-placeholder { color: var(--faint); font-size: 11px; }
-.phrase-grid li.verify-placed { padding: 0; border-color: var(--accent-border); background: var(--accent-soft); }
-.verify-placed button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); text-align: left; }
-.verify-placed button:hover:not(:disabled) { background: var(--surface-hover); }
 .word-bank { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 .word-chip { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--text); font: 500 13px/1 var(--mono); }
 .word-chip:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-hover); }

@@ -1,0 +1,24 @@
+.phrase-fields { container-type: inline-size; }
+.phrase-field-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+.phrase-field-tools select { min-height: 42px; padding: 0 10px; }
+.phrase-field-tools .button { padding: 0 8px; }
+.word-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; list-style: none; padding: 0; margin: 0; }
+.word-fields > li { position: relative; min-width: 0; }
+.word-fields .phrase-index { position: absolute; inset: 0 auto 0 8px; display: flex; align-items: center; justify-content: flex-end; pointer-events: none; color: var(--muted); font-size: 11px; }
+.word-fields input { padding: 0 5px 0 32px; height: 44px; font: 500 14px/1.3 var(--mono); scroll-margin-block: 12px; }
+.word-fields .verify-open input { border: 1px dashed var(--accent); }
+.word-fields input[aria-invalid="true"] { border: 1px solid var(--red); box-shadow: inset 0 -2px var(--red); }
+.word-feedback { margin: 12px 0 0; color: var(--red); font-size: 13px; line-height: 1.5; }
+.word-options { overflow-y: auto; position: absolute; z-index: 2; left: 0; right: 0; bottom: calc(100% + 5px); margin: 0; padding: 3px; list-style: none; background: var(--surface); color: var(--text); box-shadow: var(--shadow); border: 1px solid var(--border); border-radius: 10px; }
+.word-options.below { top: calc(100% + 5px); bottom: auto; }
+.word-options li { padding: 12px 6px; font: 500 13px/1.25 var(--mono); border-radius: 7px; cursor: pointer; }
+.word-options li:hover, .word-options [aria-selected=true] { background: var(--accent-soft); color: var(--ir-color-accent-text); }
+@container (max-width: 540px) {
+  .word-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 400px) {
+  .word-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .word-fields input { font-size: 16px; padding-left: 27px; }
+  .word-fields .phrase-index { left: 4px; }
+}
+@media print { .phrase-fields { visibility: hidden; } }
