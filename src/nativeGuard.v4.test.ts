@@ -1613,10 +1613,14 @@ const CARGO_TABLES = ["package", "lib", "build-dependencies", "dependencies", "d
  * The SDK's Tauri plugin and the crates it builds on, vendored in this repository so that it builds on its
  * own: no path outside the repository, no git dependency. The tree is pinned whole by `pins.vendored`
  * (`vendoredTree`), the lock lists its crates in `pins.cargoLock.local`, and its sources are not read as the
- * app's. The ONLY path dependency Cargo.toml may name is the plugin, and the ONLY `[patch.crates-io]`
+ * app's. The only path dependencies are the plugin and its two Heartwood verification crates, and the ONLY `[patch.crates-io]`
  * entries are the node's twelve signature-deciding crates, each at its vendored copy.
  */
-const VENDORED_DEPENDENCIES: Record<string, string> = { "tauri-plugin-iceroot": `../${VENDORED_ROOT}/crates/tauri-plugin-iceroot` };
+const VENDORED_DEPENDENCIES: Record<string, string> = {
+  "tauri-plugin-iceroot": `../${VENDORED_ROOT}/crates/tauri-plugin-iceroot`,
+  "heartwood-crypto": `../${VENDORED_ROOT}/vendor/heartwood/packages/crypto`,
+  "heartwood-primitives": `../${VENDORED_ROOT}/vendor/heartwood/packages/primitives`,
+};
 const VENDORED_PATCHES: Record<string, string> = {
   cmov: "cmov-0.5.4", cpufeatures: "cpufeatures-0.3.1", "crypto-common": "crypto-common-0.2.2", ctutils: "ctutils-0.4.7",
   digest: "digest-0.11.3", "hybrid-array": "hybrid-array-0.4.15", keccak: "keccak-0.2.2", "ml-dsa": "ml-dsa-0.1.1",
@@ -1677,7 +1681,7 @@ const featureNames = (value: string) =>
  * `crate-type`, so no `path`; a dotted key or a value over several lines, which define tables
  * without a header; a line that is not printable ASCII; and a dependency value other than a version
  * requirement with `features`, `default-features = false` and `optional = true`, so no `package`,
- * `path`, `git` or `registry` key, except the one vendored plugin's exact `path` (`VENDORED_DEPENDENCIES`)
+ * `path`, `git` or `registry` key, except each vendored crate's exact `path` (`VENDORED_DEPENDENCIES`)
  * and the exact patch entries (`VENDORED_PATCHES`).
  */
 function cargoLineProblems(text: string): string[] {

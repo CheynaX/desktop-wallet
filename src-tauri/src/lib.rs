@@ -2140,6 +2140,339 @@ async fn node_request(
     send_node_request(&base, request).await
 }
 
+// Swap links are pasted locally. Only the one-use bearer and (on return) an
+// encrypted packet go to the relay. No URL or headers are supplied by a page.
+const SWAP_GENESIS: &str = "355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454";
+const SWAP_ERROR: &str = "The Swap request is invalid, unavailable or closed.";
+
+fn swap_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn swap_post(
+    step: &str,
+    token: &str,
+    packet: Option<&str>,
+) -> Result<(&'static str, String), &'static str> {
+    if !swap_hash(token) {
+        return Err(SWAP_ERROR);
+    }
+    match (step, packet) {
+        ("request", None) => Ok(("https://swap.iceroot.com/v1/wallet/request", "{}".into())),
+        ("claim", None) => Ok(("https://swap.iceroot.com/v1/wallet/claim", "{}".into())),
+        ("response", Some(data))
+            if (39..=43728).contains(&data.len())
+                && data.len() % 4 != 1
+                && data
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') =>
+        {
+            Ok((
+                "https://swap.iceroot.com/v1/wallet/response",
+                serde_json::json!({"packet": data}).to_string(),
+            ))
+        }
+        _ => Err(SWAP_ERROR),
+    }
+}
+
+#[tauri::command]
+async fn swap_relay(
+    vault: tauri::State<'_, ProfileVault>,
+    step: String,
+    token: String,
+    packet: Option<String>,
+) -> Result<String, &'static str> {
+    let (url, body) = swap_post(&step, &token, packet.as_deref())?;
+    let generation = {
+        let session = lock_vault_session(&vault.0);
+        let network = &session.unlocked.as_ref().ok_or(SWAP_ERROR)?.saved_network;
+        if network.chain_id.as_deref() != Some("17668")
+            || network.nethash.as_deref() != Some(SWAP_GENESIS)
+        {
+            return Err(SWAP_ERROR);
+        }
+        session.generation
+    };
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .referer(false)
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|_| SWAP_ERROR)?;
+    let mut response = client
+        .post(url)
+        .bearer_auth(token)
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| SWAP_ERROR)?;
+    if response.status().as_u16() != 200 {
+        return Err(SWAP_ERROR);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| SWAP_ERROR)? {
+        if bytes.len() + chunk.len() > 44_000 {
+            return Err(SWAP_ERROR);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if generation != lock_vault_session(&vault.0).generation {
+        return Err(SWAP_ERROR);
+    }
+    String::from_utf8(bytes).map_err(|_| SWAP_ERROR)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SwapSide {
+    asset_id: String,
+    amount: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SwapFile {
+    version: u8,
+    maker: String,
+    maker_nonce: u64,
+    expiry_height: u32,
+    give: SwapSide,
+    want: SwapSide,
+    offer_id: String,
+    witness: String,
+}
+
+fn decode_swap(text: &str) -> Option<heartwood_crypto::assets::Swap> {
+    use heartwood_crypto::assets::{Swap, SwapOffer};
+    use heartwood_primitives::{address::Hrp, hex, Address, AssetId};
+    if text.len() > 16_384 || !text.is_ascii() {
+        return None;
+    }
+    // Typed deserialization rejects duplicate and unknown fields at every level,
+    // without passing the offer's integer nonce through a floating-point value.
+    let file: SwapFile = serde_json::from_str(text).ok()?;
+    let maker = Address::parse(&file.maker, Hrp::Tice).ok()?;
+    let offer = SwapOffer::new(
+        maker,
+        AssetId::parse_hex(&file.give.asset_id).ok()?,
+        file.give.amount.parse().ok()?,
+        AssetId::parse_hex(&file.want.asset_id).ok()?,
+        file.want.amount.parse().ok()?,
+        file.expiry_height,
+        file.maker_nonce,
+    )
+    .ok()?;
+    if file.version != 1
+        || file.maker_nonce == u64::MAX
+        || file.maker != maker.to_text(Hrp::Tice)
+        || !swap_hash(&file.give.asset_id)
+        || !swap_hash(&file.want.asset_id)
+        || offer.give_amount().to_string() != file.give.amount
+        || offer.want_amount().to_string() != file.want.amount
+        || hex::encode(offer.id().as_bytes()) != file.offer_id
+    {
+        return None;
+    }
+    let mut body = offer.unsigned_bytes();
+    let witness = hex::decode(&file.witness).ok()?;
+    if hex::encode(&witness) != file.witness {
+        return None;
+    }
+    body.extend(witness);
+    let swap = Swap::from_bytes(&body, 1).ok()?;
+    (swap.witness().len() == 1 && swap.witness()[0].member == 0 && swap.to_bytes() == body)
+        .then_some(swap)
+}
+
+// The SDK file reader checks framing and ID, but verification also needs the
+// maker's live authentication record. Only first use may carry a key.
+fn verified_swap(
+    text: &str,
+    key: Option<&str>,
+    key_id: Option<&str>,
+    taker_nonce: u64,
+) -> Option<String> {
+    use heartwood_crypto::transactions::{
+        builders::Builder, verify_offer_witness, Authentication, Transaction, TxRules, Witness,
+    };
+    use heartwood_primitives::{
+        address::Hrp,
+        hex,
+        mldsa::{
+            self_test_has_passed, selftest, AfterAccept, CrossCheckPolicy, Sampling, SIGNATURE_LEN,
+        },
+        signing::{ChainIdentity, SigningContext, SigningScope},
+        Address, Amount, AnyPublicKey, AnySignature, SchemeId,
+    };
+    if !self_test_has_passed() {
+        selftest::run().ok()?;
+    }
+    let swap = decode_swap(text)?;
+    let maker = swap.offer().maker();
+    let public = match (key, key_id, swap.carried_key(), swap.offer().maker_nonce()) {
+        (None, None, Some(carried), 0) if Address::from_public_key(carried) == *maker => {
+            carried.clone()
+        }
+        (Some(raw), Some(id), None, 1..) if raw.len() == 3904 => {
+            let key = AnyPublicKey::from_bytes(SchemeId::MlDsa65, &hex::decode(raw).ok()?).ok()?;
+            if hex::encode(&key.key_id().0) != id {
+                return None;
+            }
+            key
+        }
+        _ => return None,
+    };
+    let scope = SigningScope {
+        chain: ChainIdentity {
+            chain_id: 17668,
+            genesis_hash: hex::decode_array(SWAP_GENESIS).ok()?,
+            hrp: Hrp::Tice,
+        },
+        context: SigningContext::Chain,
+    };
+    let policy = CrossCheckPolicy {
+        transactions: Sampling { every: 0 },
+        consensus_objects: AfterAccept,
+    };
+    verify_offer_witness(&swap, &Authentication::Key(public.clone()), &scope, &policy).ok()?;
+
+    // Measure a full single-key SWAP before approval. No real signature is
+    // produced. There is no memo and ML-DSA-65 uses fixed-width entries.
+    if taker_nonce == 0 {
+        return None;
+    }
+    let mut rules = TxRules::default();
+    rules.seedbed.assets = true;
+    rules.seedbed.swaps = true;
+    let sender = Address::from_public_key(&public);
+    let unsigned = Builder::new(sender, taker_nonce, Amount::ZERO, &scope, &rules)
+        .swap(*swap.offer(), swap.witness().to_vec())
+        .ok()?;
+    let shape = Witness {
+        scheme: SchemeId::MlDsa65,
+        member: 0,
+        public_key: (taker_nonce == 1).then_some(public),
+        signature: AnySignature::from_bytes(SchemeId::MlDsa65, &[0; SIGNATURE_LEN]).ok()?,
+    };
+    let transaction = Transaction::from_parts(&unsigned, &[shape], &rules).ok()?;
+    (transaction.len() <= 32_768).then(|| hex::encode(swap.offer().id().as_bytes()))
+}
+
+#[tauri::command]
+fn verify_swap_offer(
+    offer_file: String,
+    key: Option<String>,
+    key_id: Option<String>,
+    taker_nonce: String,
+) -> Result<String, &'static str> {
+    let nonce = taker_nonce.parse().map_err(|_| SWAP_ERROR)?;
+    verified_swap(&offer_file, key.as_deref(), key_id.as_deref(), nonce).ok_or(SWAP_ERROR)
+}
+
+// Keep only the latest connected take for each wallet, inside the encrypted
+// profile. No link, signature, token or site session is persisted.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SwapReceipt {
+    taker: String,
+    offer_id: String,
+    transaction_id: String,
+    expiry_height: u32,
+    chain_id: u32,
+    genesis_hash: String,
+}
+
+impl SwapReceipt {
+    fn valid(&self, profile: &UserProfile) -> bool {
+        self.chain_id == 17668
+            && self.genesis_hash == SWAP_GENESIS
+            && swap_hash(&self.offer_id)
+            && swap_hash(&self.transaction_id)
+            && self.expiry_height >= 2
+            && profile.wallets.iter().any(|wallet| {
+                matches!(wallet.kind, WalletKind::Phrase) && wallet.address == self.taker
+            })
+    }
+}
+
+#[tauri::command]
+fn swap_receipt(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    vault: tauri::State<'_, ProfileVault>,
+    profile_id: String,
+    taker: String,
+    receipt: Option<SwapReceipt>,
+    previous: Option<String>,
+) -> Result<Option<SwapReceipt>, VaultError> {
+    let _guard = persistence_guard(&lock)?;
+    let mut session = lock_vault_session(&vault.0);
+    let active = session
+        .unlocked
+        .as_mut()
+        .filter(|u| u.profile_id == profile_id)
+        .ok_or_else(VaultError::vault_locked)?;
+    update_swap_receipt(
+        &app_data_dir_of(&app)?,
+        active,
+        &taker,
+        receipt,
+        previous.as_deref(),
+    )
+}
+
+fn update_swap_receipt(
+    data_dir: &Path,
+    active: &mut UnlockedVault,
+    taker: &str,
+    receipt: Option<SwapReceipt>,
+    previous: Option<&str>,
+) -> Result<Option<SwapReceipt>, VaultError> {
+    let current = active.swap_receipts.iter().find(|item| item.taker == taker);
+    let Some(receipt) = receipt else {
+        return Ok(current.cloned());
+    };
+    if current.map(|item| item.transaction_id.as_str()) != previous
+        || receipt.taker != taker
+        || active.saved_network.chain_id.as_deref() != Some("17668")
+        || active.saved_network.nethash.as_deref() != Some(SWAP_GENESIS)
+    {
+        return Err(VaultError::invalid_argument(
+            "Review the latest Swap receipt first.",
+        ));
+    }
+    let id = &active.profile_id;
+    let envelope = read_vault_file(data_dir, id)?;
+    let plaintext = tauri_plugin_iceroot::vault_crypto::open_vault_with_key(
+        &active.vault_key,
+        id.as_bytes(),
+        &envelope,
+    )
+    .map_err(VaultError::from_keystore_error)?;
+    let mut payload = decode_vault_payload(&plaintext, id)?;
+    if !receipt.valid(&payload.profile) {
+        return Err(VaultError::invalid_argument("Invalid Swap receipt."));
+    }
+    payload.swap_receipts.retain(|item| item.taker != taker);
+    payload.swap_receipts.push(receipt.clone());
+    let bytes = encode_vault_payload(&payload)?;
+    let envelope =
+        tauri_plugin_iceroot::vault_crypto::reseal_vault(&active.vault_key, id.as_bytes(), &bytes)
+            .map_err(VaultError::from_keystore_error)?;
+    write_vault_file(data_dir, id, &envelope)?;
+    active.swap_receipts = payload.swap_receipts;
+    Ok(Some(receipt))
+}
+
 // ---- Unified profile index v3 and encrypted profile vaults ----
 
 /// Non-sensitive chooser entry stored in v3 `app-state.json`. Never holds wallets, addresses,
@@ -2216,6 +2549,8 @@ struct ProfileIndexResponse {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProfileVaultPayload {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    swap_receipts: Vec<SwapReceipt>,
     vault_version: u8,
     password_epoch: u64,
     profile: UserProfile,
@@ -2396,6 +2731,7 @@ impl VaultErrorCode for tauri_plugin_iceroot::KeystoreError {
 
 /// Active unlocked profile session kept in native memory only.
 struct UnlockedVault {
+    swap_receipts: Vec<SwapReceipt>,
     profile_id: String,
     password: tauri_plugin_iceroot::Zeroizing<Vec<u8>>,
     vault_key: tauri_plugin_iceroot::VaultKey,
@@ -2814,6 +3150,12 @@ fn validate_vault_payload(
         ));
     }
     validate_user_profile(&payload.profile).map_err(VaultError::vault_corrupt)?;
+    let mut takers = HashSet::new();
+    for item in &payload.swap_receipts {
+        if !item.valid(&payload.profile) || !takers.insert(&item.taker) {
+            return Err(VaultError::vault_corrupt("Invalid Swap receipt."));
+        }
+    }
     for id in &payload.legacy_password_wallet_ids {
         if !validate_id(id) {
             return Err(VaultError::vault_corrupt(
@@ -3017,6 +3359,7 @@ fn profile_create_in(
     }
 
     let payload = ProfileVaultPayload {
+        swap_receipts: Vec::new(),
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch: 1,
         profile: profile.clone(),
@@ -3055,6 +3398,7 @@ fn profile_create_in(
     session.generation = session.generation.saturating_add(1);
     session.clear_failures(&profile.id);
     session.unlocked = Some(UnlockedVault {
+        swap_receipts: Vec::new(),
         profile_id: profile.id.clone(),
         password: pw_bytes,
         vault_key,
@@ -3149,6 +3493,7 @@ fn profile_unlock_in(
     session.clear_failures(profile_id);
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
+        swap_receipts: payload.swap_receipts,
         profile_id: payload.profile.id.clone(),
         password: pw_bytes,
         vault_key,
@@ -3223,7 +3568,7 @@ fn profile_save_in(
         return Err(VaultError::profile_not_found());
     };
 
-    let (vault_key, password_epoch, pruned_legacy) = {
+    let (vault_key, password_epoch, pruned_legacy, swap_receipts) = {
         let session = lock_vault_session(vault);
         let Some(unlocked) = &session.unlocked else {
             return Err(VaultError::vault_locked());
@@ -3245,10 +3590,22 @@ fn profile_save_in(
             .filter(|id| ids.contains(*id))
             .cloned()
             .collect();
-        (unlocked.vault_key.clone(), unlocked.password_epoch, pruned)
+        let receipts: Vec<_> = unlocked
+            .swap_receipts
+            .iter()
+            .filter(|item| item.valid(&profile))
+            .cloned()
+            .collect();
+        (
+            unlocked.vault_key.clone(),
+            unlocked.password_epoch,
+            pruned,
+            receipts,
+        )
     };
 
     let payload = ProfileVaultPayload {
+        swap_receipts: swap_receipts.clone(),
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch,
         profile: profile.clone(),
@@ -3278,6 +3635,7 @@ fn profile_save_in(
                 unlocked.saved_network = profile.network.clone();
                 unlocked.wallet_ids = wallet_id_set(&profile);
                 unlocked.legacy_password_wallet_ids = pruned_legacy.clone();
+                unlocked.swap_receipts = swap_receipts;
             }
         }
     }
@@ -3474,6 +3832,7 @@ fn profile_change_password_in(
     }
 
     let new_payload = ProfileVaultPayload {
+        swap_receipts: payload.swap_receipts,
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch: new_epoch,
         profile: payload.profile,
@@ -3955,6 +4314,7 @@ fn profile_migrate_begin_in(
     }
 
     let payload = ProfileVaultPayload {
+        swap_receipts: Vec::new(),
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch: 1,
         profile: legacy.clone(),
@@ -3991,6 +4351,7 @@ fn profile_migrate_begin_in(
     session.clear_failures(profile_id);
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
+        swap_receipts: Vec::new(),
         profile_id: legacy.id.clone(),
         password: new_pw_bytes,
         vault_key,
@@ -5104,6 +5465,9 @@ pub fn run() {
             start_over,
             list_orphan_keystores,
             node_request,
+            swap_relay,
+            verify_swap_offer,
+            swap_receipt,
             open_public_page,
             check_latest_release,
             load_profile_index,
@@ -7728,6 +8092,187 @@ mod tests {
     }
 
     #[test]
+    fn only_the_three_authenticated_swap_posts_are_constructed() {
+        let bearer = "ab".repeat(32);
+        for action in ["request", "claim", "response"] {
+            let packet = (action == "response").then_some(bearer.as_str());
+            let (url, body) = swap_post(action, &bearer, packet).unwrap();
+            assert_eq!(url, format!("https://swap.iceroot.com/v1/wallet/{action}"));
+            assert_eq!(
+                body,
+                packet
+                    .map(|p| serde_json::json!({"packet":p}).to_string())
+                    .unwrap_or_else(|| "{}".to_owned())
+            );
+            assert!(swap_post(action, "wrong", packet).is_err());
+        }
+        for step in [
+            "start",
+            "response",
+            "/claim",
+            "claim?x",
+            "../request",
+            "https://example.org",
+        ] {
+            assert!(swap_post(step, &bearer, None).is_err());
+        }
+        assert!(swap_post("request", &bearer, Some(&bearer)).is_err());
+        assert!(swap_post("response", &bearer, Some(&"+".repeat(64))).is_err());
+        assert!(swap_post("response", &bearer, Some(&"a".repeat(43729))).is_err());
+    }
+
+    #[test]
+    fn swap_verification_binds_single_key_chain_and_lossless_terms() {
+        use heartwood_crypto::{
+            assets::{Swap, SwapOffer},
+            transactions::{builders::Builder, public_key_of, MemberKey, TxRules},
+        };
+        use heartwood_primitives::{
+            address::Hrp,
+            hex,
+            mldsa::{selftest, MlDsaSeed},
+            signing::{ChainIdentity, SigningContext, SigningScope},
+            Address, Amount, AnySecretKey, AssetId,
+        };
+        selftest::run().unwrap();
+        let secret = AnySecretKey::MlDsa65(MlDsaSeed::generate().unwrap());
+        let public = public_key_of(&secret);
+        let maker = Address::from_public_key(&public);
+        let raw = hex::encode(public.as_bytes());
+        let id = hex::encode(&public.key_id().0);
+        let rules = TxRules::default();
+        // Each transaction advances its account's confirmed sequence by one.
+        let next = |confirmed: u64| confirmed.checked_add(1).unwrap();
+        let file = |nonce, chain_id| {
+            let scope = SigningScope {
+                chain: ChainIdentity {
+                    chain_id,
+                    genesis_hash: hex::decode_array(SWAP_GENESIS).unwrap(),
+                    hrp: Hrp::Tice,
+                },
+                context: SigningContext::Chain,
+            };
+            let offer = SwapOffer::new(
+                maker,
+                AssetId::from_bytes([1; 32]),
+                10,
+                AssetId::from_bytes([0; 32]),
+                8,
+                123,
+                nonce,
+            )
+            .unwrap();
+            let builder = Builder::new(maker, next(nonce), Amount::ZERO, &scope, &rules);
+            let witness = builder
+                .sign_offer(
+                    &offer,
+                    &[MemberKey {
+                        member: 0,
+                        secret: &secret,
+                    }],
+                    nonce == 0,
+                )
+                .unwrap();
+            let swap = Swap::new(offer, witness, 1).unwrap();
+            serde_json::json!({
+                "version":1,"maker":maker.to_text(Hrp::Tice),"makerNonce":nonce,"expiryHeight":123,
+                "give":{"assetId":"01".repeat(32),"amount":"10"},
+                "want":{"assetId":"00".repeat(32),"amount":"8"},
+                "offerId":hex::encode(offer.id().as_bytes()),
+                "witness":hex::encode(&swap.to_bytes()[141..])
+            })
+            .to_string()
+        };
+        let first_take = next(0);
+        let first = file(0, 17668);
+        assert!(verified_swap(&first, None, None, first_take).is_some());
+        assert!(verified_swap(&first, Some(&raw), Some(&id), first_take).is_none());
+        assert!(verified_swap(&file(0, 27668), None, None, first_take).is_none());
+        let later_take = next(first_take);
+        let large = file(9_007_199_254_740_993, 17668);
+        assert!(verified_swap(&large, Some(&raw), Some(&id), later_take).is_some());
+        assert!(verified_swap(&large, None, None, later_take).is_none());
+        assert!(verified_swap(&large, Some(&raw), Some(&"00".repeat(32)), later_take).is_none());
+        for bad in [
+            large.replacen('{', "{\"makerNonce\":0,", 1),
+            large.replacen('{', "{\"extra\":false,", 1),
+            large.replace("9007199254740993", "9007199254740992"),
+            large.replace("\"10\"", "\"010\""),
+            large.replace("\"amount\":", "\"amount\":\"10\",\"amount\":"),
+            large.replace("\"witness\":\"", "\"witness\":\"00"),
+            " ".repeat(16_385),
+        ] {
+            assert!(verified_swap(&bad, Some(&raw), Some(&id), later_take).is_none());
+        }
+    }
+
+    #[test]
+    fn connected_swap_receipt_survives_save_and_lock_in_the_encrypted_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = preset_profile(
+            "swap-test",
+            "testnet",
+            TEST_PRESET_RELAY,
+            TEST_PRESET_INDEXER,
+            Some(("17668", SWAP_GENESIS)),
+        );
+        let wallet = phrase_wallet("swap-maker");
+        let taker = wallet.address.clone();
+        profile.wallets.push(wallet);
+        profile_create_in(
+            data,
+            &lock,
+            &vault,
+            profile.clone(),
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+        let receipt = SwapReceipt {
+            taker: taker.clone(),
+            offer_id: "ab".repeat(32),
+            transaction_id: "cd".repeat(32),
+            chain_id: 17668,
+            genesis_hash: SWAP_GENESIS.into(),
+            expiry_height: 200,
+        };
+        {
+            let mut session = lock_vault_session(&vault);
+            let active = session.unlocked.as_mut().unwrap();
+            update_swap_receipt(data, active, &taker, Some(receipt.clone()), None).unwrap();
+            assert!(
+                update_swap_receipt(data, active, &taker, Some(receipt.clone()), None).is_err()
+            );
+        }
+        profile_save_in(data, &lock, &vault, profile, &recording(true)).unwrap();
+        lock_vault_session(&vault).lock_now();
+        assert!(!fs::read_to_string(data.join(STATE_FILE_NAME))
+            .unwrap()
+            .contains(&receipt.transaction_id));
+        let sealed = read_vault_file(data, "swap-test").unwrap();
+        assert!(!String::from_utf8_lossy(&sealed).contains(&receipt.transaction_id));
+        profile_unlock_in(
+            data,
+            &data.join("local"),
+            &lock,
+            &vault,
+            "swap-test",
+            secret_of("correct horse battery"),
+            Instant::now(),
+        )
+        .unwrap();
+        let mut session = lock_vault_session(&vault);
+        let active = session.unlocked.as_mut().unwrap();
+        let saved = update_swap_receipt(data, active, &taker, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.transaction_id, receipt.transaction_id);
+        assert_eq!(saved.offer_id, receipt.offer_id);
+    }
+
+    #[test]
     fn profile_vault_lifecycle_index_privacy_and_session_isolation() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -8693,6 +9238,11 @@ mod tests {
     #[test]
     fn v0_2_4_profile_round_trips_and_preserves_earlier_backups() {
         check_profile_upgrade("0.2.4");
+    }
+
+    #[test]
+    fn v0_2_5_profile_round_trips_and_preserves_earlier_backups() {
+        check_profile_upgrade("0.2.5");
     }
 
     fn check_profile_upgrade(version: &str) {

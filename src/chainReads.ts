@@ -89,6 +89,10 @@ export type AccountRecord = {
 /** The account's record: nonces and how it authenticates (`/account/details`). */
 export async function readAccountRecord(reader: HeartwoodReader, address: string): Promise<AccountRecord> {
   const answer = await ask(reader, 'relay', '/account/details', { account_identifier: { address } });
+  return parseAccountRecord(answer, address);
+}
+
+export function parseAccountRecord(answer: Json, address: string): AccountRecord {
   if (answer['address'] !== address) bad('address');
   const auth = rec(answer['authentication'], 'authentication');
   const state = text(auth['state'], 'state');
