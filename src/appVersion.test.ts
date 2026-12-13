@@ -30,11 +30,24 @@ test("all package versions match", () => {
   expect(/name = "iceroot-wallet"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]).toBe(APP_VERSION);
 });
 
-test.each(["0.1.10", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"])("%s clients see an update", (installed) => {
+test.each(["0.1.10", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"])("%s clients see an update", (installed) => {
   expect(isNewerVersion(APP_VERSION, installed)).toBe(true);
 });
 
 test("the Debian package declares the libc version used by the Linux build", () => {
   const config = JSON.parse(read("src-tauri/tauri.conf.json"));
   expect(config.bundle.linux.deb.depends).toContain("libc6 (>= 2.39)");
+});
+
+test("serde_json stays at or above 1.0.157 in both Cargo.toml and Cargo.lock", () => {
+  const manifest = read("src-tauri/Cargo.toml").replace(/\r\n/g, "\n");
+  const req = /^serde_json\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
+  expect(req).toBeTruthy();
+  expect(req === "1.0.157" || isNewerVersion(req!, "1.0.157")).toBe(true);
+  const cargoLock = read("src-tauri/Cargo.lock").replace(/\r\n/g, "\n");
+  const versions = [...cargoLock.matchAll(/name = "serde_json"\nversion = "([^"]+)"/g)].map(match => match[1]!);
+  expect(versions.length).toBeGreaterThan(0);
+  for (const version of versions) {
+    expect(version === "1.0.157" || isNewerVersion(version, "1.0.157"), version).toBe(true);
+  }
 });

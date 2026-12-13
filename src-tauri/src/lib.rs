@@ -9947,6 +9947,11 @@ mod tests {
         check_profile_upgrade("0.2.6");
     }
 
+    #[test]
+    fn v0_2_7_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+        check_profile_upgrade("0.2.7");
+    }
+
     fn check_profile_upgrade(version: &str) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
