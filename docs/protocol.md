@@ -84,7 +84,9 @@ Time-locked entries use slot times, eight seconds per slot from genesis, so miss
 
 - An account can hold one name, and validators and other accounts share one namespace. A name is 1 to 20 lowercase letters from a to z, with no digits, capitals or symbols. Names that contain `iceroot` or `heartwood`, reserved names and names with a banned word are refused.
 - `NAME_REGISTER` gives the sending account its name for a 125 ROOT surcharge. A name has no renewal and no expiry. It moves only to a fresh account, which submits the holder's signed authorization in `NAME_CLAIM` as its first transaction and pays 125 ROOT. The name of an account that is or ever was a validator never moves.
-- A name is a label, not proof of identity. The wallet always shows the address next to a name, with the name's age and how often and when it last changed hands, and warns when a saved name's address has changed since it was last used.
+- The recipient field accepts upper- or lowercase ASCII letters. The wallet sends the lowercase name to the configured relay’s `/name` route. Check the full address shown on the form and at review. A registered name alone cannot prove someone’s identity.
+- A change of holder requires a new confirmation. The final check can stop signing but cannot replace a destination in a reviewed draft. The transaction uses the confirmed address, including on a retry.
+- Activity uses `/account/details` to show the current names of addresses in view. A name can have changed hands since a transaction was recorded. Use the address to identify the account.
 - Planned display protections include verified labels, look-alike flags, a warning before sending to an unverified name, a display blocklist and reporting. Local profile and contact names in this preview are not registered account names.
 
 ### Native assets

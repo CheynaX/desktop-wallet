@@ -18,6 +18,7 @@ import {
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSentences";
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { checkedFee, MAX_CHANGED } from "./maxTransfer";
+import { RecipientAddress, RecipientHint, useRecipientNames, type RecipientNames } from "./recipientNames";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { WatchStopped } from "./WatchStopped";
@@ -36,12 +37,15 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 type RecipientGroup = { label: string; items: readonly (WalletReference | Contact)[] };
 
-function RecipientField({ row, number, groups, privateMode, problem, open, toggle, onAddress }: {
+function RecipientField({ row, number, groups, privateMode, recipients, open, toggle, onAddress }: {
   row: Entry; number?: number; groups: readonly RecipientGroup[]; privateMode: boolean;
-  problem: string | null; open: boolean; toggle: () => void; onAddress: (address: string) => void;
+  recipients: RecipientNames; open: boolean; toggle: () => void; onAddress: (address: string) => void;
 }) {
   const id = number ? `send-recipient-${row.id}` : "send-recipient";
   const label = number ? `Recipient ${number}` : "Recipient address";
+  const resolved = recipients.rows[(number ?? 1) - 1];
+  const { problem } = resolved;
+  const hintId = problem ? `${id}-error` : `${id}-name`;
   const pickerLabel = "Choose from contacts and wallets" + (number ? ` for recipient ${number}` : "");
   const matches = privateMode || open || !row.recipient || problem ? [] :
     groups.flatMap(group => group.items.filter(item => item.address === row.recipient));
@@ -55,11 +59,11 @@ function RecipientField({ row, number, groups, privateMode, problem, open, toggl
     <div className="input-with-action">
       <input id={id} ref={field} aria-label={number ? label : undefined} className="mono-input" value={row.recipient}
         maxLength={200} onChange={event => onAddress(event.target.value)} autoComplete="off" spellCheck={false}
-        aria-invalid={!!problem} aria-describedby={problem ? `${id}-error` : undefined}
-        placeholder="Enter an address or choose a contact or wallet" />
+        aria-invalid={!!problem} aria-describedby={problem || resolved.name ? hintId : undefined}
+        autoCapitalize="none" placeholder="Enter an address or registered name" />
       <button type="button" onClick={toggle} aria-label={pickerLabel} title={pickerLabel} aria-expanded={open}><BookOpen size={18} /></button>
     </div>
-    {problem && <p className="flow-error" role="alert" id={`${id}-error`}>{number ? `${label}: ` : ""}{problem}</p>}
+    <RecipientHint row={resolved} number={number} id={hintId} retry={recipients.retry} />
     {open && <div className="contact-picker">
       {groups.map(group => <div key={group.label} role="group" aria-label={group.label}>
         <h4>{group.label}</h4>
@@ -114,7 +118,7 @@ type Sent = { readonly id: string; readonly address: string; readonly total: str
 export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPending, contacts, privateMode, net, setting, balance, height, operations, signer, onAssets, onChanged, onActivity, onExit }: {
   profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
   wallets?: readonly WalletReference[]; onFrom?: (id: string) => void; fromPending?: boolean;
-  balance?: bigint; height?: bigint; operations?: Pick<AccountOperations, "assetBalances" | "balance">;
+  balance?: bigint; height?: bigint; operations?: Pick<AccountOperations, "assetBalances" | "balance"> & Partial<Pick<AccountOperations, "resolveName">>;
   /** The key that signs this account's next transaction (a rotated, second-key or multisig account is signed by the account signer, not the wallet's own key). */
   signer?: () => Promise<number | undefined>; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
@@ -122,6 +126,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const chain = trustedChain(setting);
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
   const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
+  const nameHistory = useRef(restored?.nameHistory ?? new Map<string, string>()).current;
   const [mode, setMode] = useState<"single" | "multiple">(restored?.mode ?? "single");
   const [single, setSingle] = useState<Entry>(() => restored?.single ?? entry());
   const [rows, setRows] = useState<Entry[]>(() => restored ? [...restored.rows] : [entry(), entry()]);
@@ -190,8 +195,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   // does not empty them (sendForm.ts). A sent transfer ends them.
   useEffect(() => {
     if (!selected) return;
-    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, { mode, single, rows, memo, max });
-  }, [profileId, selected, sent, mode, single, rows, memo, max]);
+    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, { mode, single, rows, memo, max, nameHistory });
+  }, [profileId, selected, sent, mode, single, rows, memo, max, nameHistory]);
 
   useEffect(() => {
     mounted.current = true;
@@ -232,13 +237,16 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     });
   }, [sent, net, watchRound]);
 
+  const entries: readonly Entry[] = mode === "single" ? [single] : rows;
+  const recipients = useRecipientNames(entries, operations?.resolveName, text => addressProblem(net, text), {
+    editing: !sent && !review, history: nameHistory, allEntries: [single, ...rows],
+  });
+
   if (!selected) return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>No wallet yet</h2><p>Create or import a wallet to send.</p></section>;
   if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>This wallet tracks an address without its key. To send from it, delete it and import its recovery phrase as a wallet.</p></section>;
 
-  const entries: readonly Entry[] = mode === "single" ? [single] : rows;
   const memoTooLong = bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
-  const problems = entries.map(row => row.recipient ? addressProblem(net, row.recipient.trim()) : null);
-  const needsAddress = entries.some((row, index) => !row.recipient.trim() || problems[index]);
+  const needsAddress = !recipients.ready;
   const needsAmount = entries.some(row => !row.amount.trim());
   const senders = wallets.filter(wallet => wallet.kind === "phrase");
   const own = senders.filter(wallet => wallet.address !== selected.address);
@@ -252,7 +260,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     if (busy || fromPending || !onFrom || id === walletId || !senders.some(wallet => wallet.id === id)) return;
     // Explicit switches keep typed details. The new wallet must calculate its own amount and build its own draft.
     if (!savedSendForm(profileId, id)) {
-      saveSendForm(profileId, id, { mode, single: max ? { ...single, amount: "" } : single, rows, memo, max: null });
+      saveSendForm(profileId, id, { mode, single: max ? { ...single, amount: "" } : single, rows, memo, max: null, nameHistory });
     }
     onFrom(id);
   };
@@ -265,7 +273,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   const recipientField = (row: Entry, index?: number) => <RecipientField
     row={row} number={index === undefined ? undefined : index + 1} groups={groups} privateMode={privateMode}
-    problem={problems[index ?? 0]} open={picker === row.id} toggle={() => setPicker(picker === row.id ? null : row.id)}
+    recipients={recipients} open={picker === row.id} toggle={() => setPicker(picker === row.id ? null : row.id)}
     onAddress={value => {
       editing();
       if (index === undefined) {
@@ -299,7 +307,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       setMax(null);
     }
     // Nothing is built through a connection whose chain identity a failed read left unchecked.
-    if (!identityChecked(net)) return;
+    if (!identityChecked(net) || needsAddress) return;
     // An earlier try of this address that got no answer is looked up first: nothing new is drafted before the chain is asked.
     const earlier = unresolvedSend(selected.address, chain);
     const reader = heartwoodOf(net)?.reader;
@@ -319,7 +327,10 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     try {
       // Transfer amounts are fixed-width u128 values. One base unit gives the exact fee for
       // this recipient, memo and signer without risking an overflow from adding the fee.
-      const paymentsToBuild = fillMax ? [{ ...single, amount: await formatBaseUnits("1") }] : entries;
+      const addressed = recipients.named && !fillMax ? await recipients.prepare(stillOpen) : recipients.payments;
+      if (!stillOpen()) return;
+      if (!addressed) { refreshMax(); return; }
+      const paymentsToBuild = fillMax ? [{ ...addressed[0], amount: await formatBaseUnits("1") }] : addressed;
       const outputs = await transferOutputs(paymentsToBuild, text => addressProblem(net, text), symbol);
       if (!stillOpen()) return;
       if (memoTooLong) throw new Error(`A memo holds at most ${TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.`);
@@ -410,7 +421,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   }, refresh);
 
   const confirm = () => step(async () => {
-    if (!review || !link.current) return;
+    if (!review || !link.current || (recipients.named && recipients.blocked)) return;
     // The preview belongs to one form. Anything else was changed since: no signing, a new review.
     if (formKey(entries, memo) !== review.form) {
       await dropReview(review);
@@ -419,6 +430,18 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     }
     const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, trustedChain(setting), link.current, symbol);
     if (problem) { await dropReview(review); setError(`${problem} Nothing was signed.`); return; }
+    if (recipients.named) {
+      const before = lockCount();
+      const active = () => mounted.current && before === lockCount() && identityChecked(net);
+      setStatus("Checking registered names…");
+      const unchanged = await recipients.verify(active);
+      if (!active()) {
+        await dropReview(review);
+        setError("The wallet or connection changed. Review the transfer again.");
+        return;
+      }
+      if (!unchanged) { refreshMax(); return; }
+    }
     askNow("keep");
     let id: string;
     try {
@@ -525,7 +548,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           <div className="field">
             <label htmlFor="send-amount">Amount</label>
             <MaxAmount quote={max} ticker={symbol} disabled={needsAddress || memoTooLong || !operations || busy || !!fromPending} unlocked={!locked}
-              recipient={single.recipient} memo={memo} height={height} balance={balance}
+              recipient={recipients.rows[0].address} memo={memo} height={height} balance={balance}
               privateMode={privateMode} onMax={refresh => void prepare(true, refresh)}>
               <div className="amount-input"><input id="send-amount" aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60}
                 value={single.amount} onChange={event => {
@@ -570,16 +593,17 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           <div><dt>Operation</dt><dd>Transfer of {symbol}</dd></div>
           <div><dt>Transaction id</dt><dd><code>{review.preview.id}</code></dd></div>
           <div><dt>From</dt><dd><code>{review.preview.sender}</code></dd></div>
-          {review.preview.operation.outputs.map((line, index) => <div key={index}><dt>{review.preview.operation.outputs.length === 1 ? "To" : `To (${index + 1})`}</dt><dd><code>{safeText(line.address)}</code><small>{review.shown.payments[index]} {symbol} · {line.amount} base units</small></dd></div>)}
+          {review.preview.operation.outputs.map((line, index) => <div key={index}><dt>{review.preview.operation.outputs.length === 1 ? "To" : `To (${index + 1})`}</dt><dd><RecipientAddress name={recipients.named ? recipients.reviewed?.[index]?.name : undefined} address={safeText(line.address)} /><small>{review.shown.payments[index]} {symbol} · {line.amount} base units</small></dd></div>)}
           <div><dt>Memo</dt><dd>{review.preview.memo === "" ? "No memo" : safeText(review.preview.memo)}</dd></div>
           <div><dt>Fee</dt><dd>{review.shown.fee} {symbol}<small>The network's fee floor ({review.shown.floor} {symbol}); this wallet pays the floor.</small></dd></div>
           <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
           <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
           <div><dt>Total leaving the account</dt><dd>{review.shown.total} {symbol}</dd></div>
         </dl>
+        {!kept && recipients.named && recipients.warning}
         {kept
           ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void cancelSend()}>Do not send</button><button className="button button-primary" onClick={() => void resend()}>Send again</button></div>
-          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(""); }}>Edit details</button><button className="button button-primary" onClick={() => void confirm()}>Sign and send</button></div>}
+          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(""); }}>Edit details</button><button className="button button-primary" disabled={recipients.named && recipients.blocked} onClick={() => void confirm()}>Sign and send</button></div>}
       </div>}
       {stage === 2 && sent && <div className="flow-result send-result" role="status">
         <h3>{stateText(txState)}</h3>

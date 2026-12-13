@@ -154,6 +154,10 @@ function list(value: unknown, what: string): unknown[] {
 function text(value: unknown, what: string): string {
   return typeof value === "string" ? value : bad(what);
 }
+function accountName(details: Json, address: string): string | undefined {
+  const name = details["name"];
+  return details["address"] === address && typeof name === "string" && /^[a-z]{1,20}$/.test(name) ? name : undefined;
+}
 function count(value: unknown, what: string): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what);
 }
@@ -405,6 +409,30 @@ export class HeartwoodReader {
     return this.target.indexer;
   }
 
+  /** Current public name for an activity address. No balance or indexer read is needed. */
+  async registeredName(address: string): Promise<string | undefined> {
+    const details = await this.#ask(this.target.relay, "/account/details", { account_identifier: { address } });
+    return accountName(details, address);
+  }
+
+  /** Fresh relay binding for a payment. Only the relay's specific missing-name answer means unregistered. */
+  async resolveName(input: string, hrp: string): Promise<string | null> {
+    if (!/^[a-zA-Z]{1,20}$/.test(input)) bad("name");
+    const name = input.toLowerCase();
+    let answer: Json;
+    try {
+      answer = await this.#ask(this.target.relay, "/name", { name });
+    } catch (error) {
+      if (error instanceof ChainError && error.code === "refused" &&
+        error.details["status"] === 404 && error.details["nodeCode"] === "name_not_found") return null;
+      throw error;
+    }
+    const record = rec(answer["name"], "name");
+    const holder = text(record["holder"], "name.holder");
+    if (record["name"] !== name || holder.trim() !== holder || addressProblemFor(holder, hrp)) bad("name.holder");
+    return holder;
+  }
+
   /** The balance, nonce and details of `address`. An address the chain has not seen is an empty account. */
   async account(address: string): Promise<AccountState> {
     const identifier = { account_identifier: { address } };
@@ -427,7 +455,7 @@ export class HeartwoodReader {
       if (validator !== null && bp !== null && Number.isSafeInteger(bp) && bp >= 0) vote.push({ validator, basisPoints: bp });
     }
     const validatorObj = isRecord(details["validator"]) ? details["validator"] : null;
-    const name = details["name"];
+    const registeredName = accountName(details, address);
     const validatorName = typeof validatorObj?.["name"] === "string"
       ? validatorObj["name"]
       : typeof details["validator_name"] === "string"
@@ -445,7 +473,7 @@ export class HeartwoodReader {
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
       vote,
       validatorName,
-      ...(details["address"] === address && typeof name === "string" && /^[a-z]{1,20}$/.test(name) ? { registeredName: name } : {}),
+      ...(registeredName ? { registeredName } : {}),
       height: stamp.height,
     };
   }

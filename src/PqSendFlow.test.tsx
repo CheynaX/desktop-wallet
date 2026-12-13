@@ -5,11 +5,12 @@
 // parsing from one base unit to the maximum, preview against signed bytes, a refused submission); this file
 // tests what the screen asks of them, in what order, what it shows, and what it never does.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { Network } from "./chainTypes";
 import { clearSendForm, savedSendForm } from "./sendForm";
 import { askedOnLock } from "./onLock";
 import { PqSendFlow } from "./PqSendFlow";
+import { useRecipientNames } from "./recipientNames";
 import { lockAll } from "./keys";
 import type { NetworkSetting } from "./network";
 import { lockAllPq } from "./pqKeys";
@@ -1068,4 +1069,246 @@ test("a send of another operation flow that got no answer shows on Send too", as
   expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   mount();
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+});
+
+function namedSend(resolveName = vi.fn(async (_name: string): Promise<string | null> => FIRST)) {
+  const props = sendProps();
+  const view = render(<PqSendFlow {...props} operations={{ ...props.operations, resolveName }} />);
+  return { resolveName, view };
+}
+
+test("a registered name maps to the full address in Details, Max and Review, and a retry only resubmits the same signed bytes", async () => {
+  const { resolveName } = namedSend();
+  fill("  GeNeSisBR ", "");
+  expect(button("Max").disabled).toBe(true);
+  const hint = await screen.findByText("genesisbr");
+  expect(hint.parentElement?.textContent).toBe(`genesisbr → ${FIRST}`);
+  expect(resolveName).toHaveBeenCalledWith("genesisbr");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe("249.832250000000000001"));
+  expect(named("id_draft_transfer")[0].args.outputs).toBe(JSON.stringify([{ address: FIRST, amount: "1" }]));
+  fireEvent.click(button("Review transaction"));
+  const facts = await findReview();
+  expect(facts.textContent).toContain(`genesisbr → ${FIRST}`);
+  const [draft] = [...drafts.keys()];
+  expect(drafts.get(draft)?.outputs).toEqual([{ address: FIRST, amount: "249832250000000000001" }]);
+  expect(named("id_draft_sign")).toHaveLength(0);
+  expect(resolveName).toHaveBeenCalledTimes(2);
+  behavior.submit = [() => refuse("NodeUnavailable")];
+  fireEvent.click(button("Sign and send"));
+  await screen.findByRole("button", { name: "Send again" });
+  expect(resolveName).toHaveBeenCalledTimes(3);
+  resolveName.mockResolvedValue(SECOND);
+  fireEvent.click(button("Send again"));
+  await screen.findByText(/Sent to the network/);
+  expect(resolveName).toHaveBeenCalledTimes(3);
+  expect(named("id_draft_sign").map(call => call.args.draft)).toEqual([draft]);
+  expect(named("id_signed_submit")[0].args).toEqual(named("id_signed_submit")[1].args);
+  expect(JSON.stringify(calls)).not.toMatch(/genesisbr/i);
+});
+
+test("unknown names and unavailable lookups block signing, with an inline retry and no wallet opened", async () => {
+  const { resolveName } = namedSend();
+  resolveName.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("private details"));
+  fill("unclaimed", "5");
+  expect(button("Review transaction").disabled).toBe(true);
+  expect((await screen.findByRole("alert")).textContent).toContain("No registered name found for unclaimed.");
+  expect(button("Max").disabled).toBe(true);
+  fireEvent.click(button("Try again"));
+  await screen.findByText(/Could not check unclaimed/);
+  expect(document.body.textContent).not.toContain("private details");
+  expect(button("Review transaction").disabled).toBe(true);
+  fireEvent.click(button("Try again"));
+  await screen.findByText(FIRST);
+  expect(button("Review transaction").disabled).toBe(false);
+  expect(named("vault_unlock_wallet")).toHaveLength(0);
+  expect(named("id_draft_transfer")).toHaveLength(0);
+});
+
+test("a late lookup cannot overwrite a different recipient and only ASCII names are sent to the relay", async () => {
+  let finish!: (value: string) => void;
+  const { resolveName } = namedSend();
+  resolveName.mockReturnValueOnce(new Promise(done => { finish = done; }));
+  fill("oldname", "1");
+  await waitFor(() => expect(resolveName).toHaveBeenCalledWith("oldname"));
+  fill("Kelvin", "1");
+  expect(button("Review transaction").disabled).toBe(true);
+  await act(async () => finish(FIRST));
+  expect(screen.queryByText(FIRST)).toBeNull();
+  fill(SECOND, "1");
+  expect(button("Review transaction").disabled).toBe(false);
+  fireEvent.click(button("Review transaction"));
+  const facts = await findReview();
+  expect(facts.textContent).toContain(SECOND);
+  expect(facts.textContent).not.toContain(FIRST);
+  expect(resolveName).toHaveBeenCalledTimes(1);
+});
+
+test("mixed payments preserve order and resolve each distinct registered name once per check", async () => {
+  const { resolveName } = namedSend();
+  fireEvent.click(button("Multiple recipients"));
+  fireEvent.click(button("Add recipient"));
+  for (const [index, recipient] of ["genesisbr", SECOND, "GENESISBR"].entries()) {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value: recipient } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: String(index + 1) } });
+  }
+  await waitFor(() => expect(screen.getAllByText("genesisbr")).toHaveLength(2));
+  expect(button("Max").disabled).toBe(true);
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getAllByText("genesisbr")).toHaveLength(2);
+  expect([...drafts.values()][0].outputs).toEqual([FIRST, SECOND, FIRST].map((address, index) =>
+    ({ address, amount: String(BigInt(index + 1) * 10n ** 18n) })));
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/Sent to the network/);
+  expect(resolveName.mock.calls).toEqual([["genesisbr"], ["genesisbr"], ["genesisbr"]]);
+});
+
+test("a transfer before review shows both addresses and requires explicit confirmation of the new one", async () => {
+  const { resolveName } = namedSend();
+  fill("Genesisbr", "1");
+  await screen.findByText(FIRST);
+  resolveName.mockResolvedValue(SECOND);
+  fireEvent.click(button("Review transaction"));
+  expect((await findReview()).textContent).toContain(`genesisbr → ${SECOND}`);
+  const warning = screen.getByRole("alert");
+  expect(warning.textContent).toContain(FIRST);
+  expect(warning.textContent).toContain(SECOND);
+  expect(button("Sign and send").disabled).toBe(true);
+  expect([...drafts.values()][0].outputs[0].address).toBe(SECOND);
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked the new address/ }));
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/Sent to the network/);
+  expect(named("id_draft_sign")).toHaveLength(1);
+});
+
+test("a name changing during review vetoes signing, shows the new holder and requires a new review", async () => {
+  const { resolveName } = namedSend();
+  fill("genesisbr", "2");
+  await screen.findByText(FIRST);
+  fireEvent.click(button("Review transaction"));
+  const original = await findReview();
+  const [stale] = drafts.keys();
+  resolveName.mockResolvedValue(SECOND);
+  fireEvent.click(button("Sign and send"));
+  expect((await screen.findByRole("alert")).textContent).toContain(SECOND);
+  expect(original.textContent).toContain(`genesisbr → ${FIRST}`);
+  expect(button("Sign and send").disabled).toBe(true);
+  expect(named("id_draft_sign")).toHaveLength(0);
+  fireEvent.click(button("Edit details"));
+  await waitFor(() => expect(drafts.has(stale)).toBe(false));
+  expect(screen.getByLabelText("Recipient address").closest(".field")?.textContent).toContain(SECOND);
+  fireEvent.click(button("Review transaction"));
+  const current = await findReview();
+  expect(current.textContent).toContain(`genesisbr → ${SECOND}`);
+  const [newDraft] = drafts.keys();
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/Sent to the network/);
+  expect(named("id_draft_sign").map(call => call.args.draft)).toEqual([newDraft]);
+});
+
+test("a lock while checking the final holder prevents signing even if the same address comes back", async () => {
+  const { resolveName } = namedSend();
+  fill("genesisbr", "1");
+  await screen.findByText(FIRST);
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  let finish!: (value: string) => void;
+  resolveName.mockReturnValueOnce(new Promise(done => { finish = done; }));
+  fireEvent.click(button("Sign and send"));
+  await waitFor(() => expect(resolveName).toHaveBeenCalledTimes(3));
+  await act(async () => { lockAll(); finish(FIRST); });
+  await screen.findByRole("button", { name: "Review transaction" });
+  expect(named("id_draft_sign")).toHaveLength(0);
+  expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("a simultaneous Max balance change cannot hide an unconfirmed change of holder on the next review", async () => {
+  const props = sendProps();
+  const resolveName = vi.fn(async () => FIRST);
+  render(<PqSendFlow {...props} operations={{ ...props.operations, resolveName }} />);
+  fill("genesisbr", "");
+  await screen.findByText(FIRST);
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe("249.832250000000000001"));
+  props.operations.balance.mockResolvedValue(SPENDABLE - 1n);
+  resolveName.mockResolvedValue(SECOND);
+  fireEvent.click(button("Review transaction"));
+  await screen.findByText(/balance or fee changed/);
+  expect(readAmount()).toBe("249.83225");
+  fireEvent.click(button("Review transaction"));
+  expect((await findReview()).textContent).toContain(`genesisbr → ${SECOND}`);
+  expect(screen.getByRole("alert").textContent).toContain(FIRST);
+  expect(button("Sign and send").disabled).toBe(true);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("a partial lookup failure keeps comparisons for both the changed recipient and the one that required a retry", async () => {
+  const { resolveName } = namedSend();
+  resolveName.mockImplementation(async name => name === "everpine" ? FIRST : SECOND);
+  fireEvent.click(button("Multiple recipients"));
+  for (const [index, value] of ["everpine", "genesisbr"].entries()) {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: "1" } });
+  }
+  await screen.findByText(SECOND);
+  resolveName.mockResolvedValueOnce(SECOND).mockRejectedValueOnce(new Error("no connection"));
+  fireEvent.click(button("Review transaction"));
+  await screen.findByText(/Could not check genesisbr/);
+  expect(button("Review transaction").disabled).toBe(true);
+  expect(named("id_draft_transfer")).toHaveLength(0);
+  resolveName.mockImplementation(async name => name === "everpine" ? SECOND : FIRST);
+  fireEvent.click(button("Try again"));
+  await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  expect(screen.getByRole("alert").textContent).toContain("everpine changed hands");
+  expect(screen.getByRole("alert").textContent).toContain("genesisbr changed hands");
+  expect(button("Sign and send").disabled).toBe(true);
+  expect([...drafts.values()][0].outputs.map(row => row.address)).toEqual([SECOND, FIRST]);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test.each(["mode", "sender"])("a %s switch retains the original holder for comparison only while its recipient remains", async change => {
+  const props = sendProps();
+  const resolveName = vi.fn(async () => FIRST);
+  const form = (wallet: WalletReference) => <PqSendFlow {...props} key={wallet.id} selected={wallet} operations={{ ...props.operations, resolveName }} />;
+  const view = render(form(WALLET));
+  fill("genesisbr", "1");
+  await screen.findByText(FIRST);
+  resolveName.mockResolvedValue(SECOND);
+  if (change === "mode") {
+    fireEvent.click(button("Multiple recipients"));
+    fireEvent.click(button("One recipient"));
+  } else {
+    for (const wallet of [SECOND_WALLET, WALLET]) {
+      fireEvent.change(screen.getByLabelText("From wallet"), { target: { value: wallet.id } });
+      view.rerender(form(wallet));
+    }
+  }
+  expect(button("Review transaction").disabled).toBe(true);
+  await screen.findByText(SECOND);
+  fireEvent.click(button("Review transaction"));
+  expect((await findReview()).textContent).toContain(`genesisbr → ${SECOND}`);
+  expect(screen.getByRole("alert").textContent).toContain(FIRST);
+  expect(button("Sign and send").disabled).toBe(true);
+  expect([...drafts.values()][0].outputs[0].address).toBe(SECOND);
+  fireEvent.click(button("Edit details"));
+  fill("", "1");
+  expect(savedSendForm("profile", WALLET.id)?.nameHistory.size).toBe(0);
+});
+
+test("a relay outage stops a large batch after the in-flight group and retry checks all unresolved names", async () => {
+  const entries = Array.from({ length: 256 }, (_, i) => ({
+    recipient: String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26), amount: "1",
+  }));
+  const resolveName = vi.fn(async (_name: string) => FIRST).mockRejectedValue(new Error("unavailable"));
+  const { result } = renderHook(() => useRecipientNames(entries, resolveName));
+  await waitFor(() => expect(result.current.rows.every(row => !!row.problem)).toBe(true));
+  expect(resolveName).toHaveBeenCalledTimes(4);
+  expect(result.current.ready).toBe(false);
+  resolveName.mockResolvedValue(FIRST);
+  act(() => result.current.retry("aa"));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  expect(resolveName).toHaveBeenCalledTimes(260);
 });

@@ -10,12 +10,13 @@ import { TRANSFER_LIMITS } from "./shared/wallet-ops/pqSend";
 import { memoTooLong } from "./shared/wallet-ops/transferSession";
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { useOperationRead } from "./useOperationRead";
+import { RecipientHint, useRecipientNames } from "./recipientNames";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import type { HeldAsset } from "./requestKit";
 import type { AccountOperations } from "./walletOperations";
 
-type AssetOperations = OperationScreenProps["operations"] & Pick<AccountOperations, "balance">;
+type AssetOperations = OperationScreenProps["operations"] & Pick<AccountOperations, "balance"> & Partial<Pick<AccountOperations, "resolveName" | "addressCheck">>;
 
 type AssetPageProps = Omit<OperationScreenProps, "onExit"> & {
   operations: AssetOperations;
@@ -135,6 +136,7 @@ function AssetBalances({ items, privateMode, canSign, actions }: {
 function AssetTransfer(props: OperationScreenProps & { operations: AssetOperations; asset: AssetBalance; assetBalance: bigint; height?: bigint; privateMode: boolean }) {
   const { asset, assetBalance, height, privateMode, operations } = props;
   const { recipients, form } = useAssetTransferForm(asset);
+  const names = useRecipientNames(recipients.rows, operations.resolveName, operations.addressCheck);
   const [max, setMax] = useState<MaxQuote>(null);
   const update = (quote: MaxQuote, amount: string) => {
     setMax(quote);
@@ -143,7 +145,8 @@ function AssetTransfer(props: OperationScreenProps & { operations: AssetOperatio
   const refreshMax = () => { if (max) update("refresh", ""); };
   const multiple = recipients.rows.length > 1;
   const amountId = useId();
-  return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={form} ready={recipients.ready && !memoTooLong(form.memo)}
+  return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={{ ...form, entries: names.payments }}
+    recipientNames={names.named ? names : undefined} ready={recipients.ready && names.ready && !memoTooLong(form.memo)}
     assetMax={multiple ? undefined : { quote: max, operations, update, height, balance: assetBalance }}>
     {(onMax, busy) => <>
       {!privateMode && <p className="flow-note">{copy.assetBalance(max && max !== "refresh" ? form.entries[0].amount : exactAmount(assetBalance, asset.decimals), asset.symbol)}</p>}
@@ -153,20 +156,26 @@ function AssetTransfer(props: OperationScreenProps & { operations: AssetOperatio
       {recipients.rows.map((row, index) => {
         const suffix = multiple ? ` ${index + 1}` : "";
         const id = `${amountId}-${index}`;
+        const resolved = names.rows[index];
         const amount = <input id={id} value={row.amount} onChange={event => {
           setMax(null);
           recipients.change(index, { amount: event.target.value });
         }} inputMode="decimal" autoComplete="off" />;
         return <fieldset className="operation-recipient" key={index}>
           <legend>{copy.recipient(suffix)}</legend>
-          <label className="field"><span>{copy.recipientAddress(suffix)}</span><input value={row.recipient} onChange={event => {
-            refreshMax();
-            recipients.change(index, { recipient: event.target.value });
-          }} autoComplete="off" spellCheck={false} /></label>
+          <div className="field">
+            <label htmlFor={`${id}-address`}>{copy.recipientAddress(suffix)}</label>
+            <input id={`${id}-address`} value={row.recipient} onChange={event => {
+              refreshMax();
+              recipients.change(index, { recipient: event.target.value });
+            }} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Enter an address or registered name"
+              aria-invalid={!!resolved.problem} aria-describedby={resolved.problem || resolved.name ? `${id}-hint` : undefined} />
+            <RecipientHint row={resolved} number={multiple ? index + 1 : undefined} id={`${id}-hint`} retry={names.retry} />
+          </div>
           <div className="field">
             <label htmlFor={id}>{copy.recipientAmountLabel(asset.symbol, suffix)}</label>
-            {multiple ? amount : <MaxAmount quote={max} ticker={operations.ticker} asset disabled={!row.recipient.trim() || memoTooLong(form.memo) || busy}
-              recipient={row.recipient} memo={form.memo} height={height} balance={assetBalance}
+            {multiple ? amount : <MaxAmount quote={max} ticker={operations.ticker} asset disabled={!names.ready || memoTooLong(form.memo) || busy}
+              recipient={resolved.address} memo={form.memo} height={height} balance={assetBalance}
               unlocked={operations.isUnlocked()} privateMode={privateMode} onMax={onMax}>{amount}</MaxAmount>}
           </div>
           {multiple && <button type="button" className="button button-secondary" onClick={() => {

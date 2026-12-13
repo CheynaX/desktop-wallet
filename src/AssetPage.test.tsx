@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { AccountOperations } from "./walletOperations";
 import { AssetPage } from "./AssetPage";
-import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
+import { FUNDED_ADDRESS, RECORDED } from "./test/heartwoodReplay";
 import { testOperationScreen } from "./test/operationScreen";
 
 afterEach(cleanup);
@@ -191,5 +191,96 @@ test("an asset quote follows block fees and balances while late updates cannot r
   await act(async () => { resolve(1n); });
   expect(amount()).toBe("2");
   expect(screen.queryByRole("alert")).toBeNull();
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+});
+
+const firstHolder = RECORDED.validators.validators[0].address;
+const newHolder = RECORDED.validators.validators[1].address;
+
+async function namedAsset(outputs = [{ address: firstHolder, amount: "1205" }]) {
+  const setup = testOperationScreen({ kind: "transfer", operation: { asset: asset.id, outputs } });
+  const resolveName = vi.fn(async (_name: string): Promise<string | null> => firstHolder);
+  const operations = { ...setup.props.operations, resolveName };
+  operations.assetBalances.mockResolvedValue([asset]);
+  render(<AssetPage {...setup.props} operations={operations} canSign privateMode={false}>Wallet</AssetPage>);
+  fireEvent.click(await screen.findByRole("button", { name: "Send GOLD" }));
+  return { ...setup, outputs, resolveName };
+}
+
+test("asset Max quotes only the resolved address, then confirms a holder change and signs the fresh address-only draft", async () => {
+  const { resolveName, outputs, command } = await namedAsset();
+  fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: "GENESISbr" } });
+  expect(button("Max").disabled).toBe(true);
+  expect((await screen.findByText("genesisbr")).parentElement?.textContent).toBe(`genesisbr → ${firstHolder}`);
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(amount()).toBe("12.05"));
+  expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", expect.objectContaining({ outputs: JSON.stringify(outputs) }));
+  resolveName.mockResolvedValue(newHolder);
+  outputs[0].address = newHolder;
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByLabelText("What you sign")).textContent).toContain(`genesisbr → ${newHolder}`);
+  expect(screen.getByRole("alert").textContent).toContain(firstHolder);
+  expect(button("Sign and send").disabled).toBe(true);
+  expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", expect.objectContaining({ outputs: JSON.stringify(outputs) }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked the new address/ }));
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/12.05 GOLD sent/);
+  expect(resolveName.mock.calls).toEqual([["genesisbr"], ["genesisbr"], ["genesisbr"]]);
+  expect(JSON.stringify(command.mock.calls)).not.toMatch(/genesisbr/i);
+});
+
+test("a changed name in a mixed asset payment vetoes signing until the new address is reviewed", async () => {
+  const { resolveName, command, outputs } = await namedAsset([{ address: FUNDED_ADDRESS, amount: "5" }, { address: firstHolder, amount: "110" }]);
+  fireEvent.click(button("Add recipient"));
+  for (const [index, [recipient, value]] of [[FUNDED_ADDRESS, "0.05"], ["GenesisBR", "1.10"]].entries()) {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1} address`), { target: { value: recipient } });
+    fireEvent.change(screen.getByLabelText(`Amount in GOLD for recipient ${index + 1}`), { target: { value } });
+  }
+  await screen.findByText(firstHolder);
+  expect(button("Max").disabled).toBe(true);
+  fireEvent.click(button("Review transaction"));
+  const previous = within(await screen.findByLabelText("What you sign"));
+  expect(previous.getByText("To (1)").nextElementSibling?.textContent).toContain(FUNDED_ADDRESS);
+  expect(previous.getByText("To (2)").nextElementSibling?.textContent).toContain(`genesisbr → ${firstHolder}`);
+  resolveName.mockResolvedValue(newHolder);
+  fireEvent.click(button("Sign and send"));
+  expect((await screen.findByRole("alert")).textContent).toContain(newHolder);
+  expect(button("Sign and send").disabled).toBe(true);
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+  fireEvent.click(button("Edit details"));
+  outputs[1].address = newHolder;
+  fireEvent.click(button("Review transaction"));
+  const current = within(await screen.findByLabelText("What you sign"));
+  expect(current.getByText("To (2)").nextElementSibling?.textContent).toContain(`genesisbr → ${newHolder}`);
+  expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", expect.objectContaining({ outputs: JSON.stringify(outputs) }));
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/1.15 GOLD sent/);
+  expect(command.mock.calls.filter(([name]) => name === "id_draft_sign")).toHaveLength(1);
+});
+
+test("asset Max clears a stale quote on a failed name check and waits for retry before updating again", async () => {
+  const { resolveName, command } = await namedAsset();
+  fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: "genesisbr" } });
+  await screen.findByText(firstHolder);
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(amount()).toBe("12.05"));
+  resolveName.mockResolvedValueOnce(null);
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByRole("alert")).textContent).toContain("No registered name found");
+  expect(amount()).toBe("");
+  expect(screen.queryByText(firstHolder)).toBeNull();
+  expect(button("Max").disabled).toBe(true);
+  expect(button("Review transaction").disabled).toBe(true);
+  fireEvent.click(button("Try again"));
+  await waitFor(() => expect(amount()).toBe("12.05"), { timeout: 2000 });
+  fireEvent.click(button("Review transaction"));
+  await screen.findByLabelText("What you sign");
+  resolveName.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(button("Sign and send"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not check genesisbr.");
+  expect(button("Sign and send").disabled).toBe(true);
+  fireEvent.click(button("Edit details"));
+  expect(amount()).toBe("");
+  expect(button("Review transaction").disabled).toBe(true);
   expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
 });

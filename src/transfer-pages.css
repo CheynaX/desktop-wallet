@@ -132,3 +132,21 @@
 .burn-warning h3 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
 .burn-warning p { margin: 4px 0 0; font-size: 14px; line-height: 1.5; }
 #burn-minimum:empty { display: none; }
+
+.recipient-resolution, .recipient-change { color: var(--text); overflow-wrap: anywhere; }
+.recipient-resolution strong { color: var(--accent); }
+.recipient-resolution code, .recipient-change code { user-select: text; font: 400 12px/1.6 var(--mono); }
+.flow-facts dd .recipient-resolution code { display: inline; }
+.recipient-change {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  background: var(--red-soft);
+  border-radius: 12px;
+}
+.recipient-change strong { color: var(--red); }
+.recipient-change label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.recipient-change input { width: 16px; height: 16px; flex: 0 0 16px; margin: 3px 0 0; padding: 0; }
