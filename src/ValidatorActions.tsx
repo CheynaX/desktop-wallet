@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { CircleAlert, Coins, Copy, FileKey2, Globe2, Info, ScanEye, SlidersHorizontal, Tag, WalletMinimal } from "lucide-react";
 import { afterPaint } from "./afterPaint";
+import { PortalSignIn } from "./PortalSignIn";
 import { Flow } from "./Flow";
 import { lockCount, subscribeLocks } from "./keys";
 import { PRESETS } from "./shared/wallet-ops/networks";
@@ -61,11 +62,12 @@ export function ValidatorActions(props: ValidatorActionsProps) {
 
 function WalletValidatorActions(props: ValidatorActionsProps) {
   const [action, setAction] = useState<Action | null>(null);
-  const [own, setOwn] = useState<"update" | "share" | null>(null);
+  const [own, setOwn] = useState<"update" | "share" | "portal" | null>(null);
   const { value, error, retry } = useOperationRead(props.operations.identity, "Could not read the wallet's validator state.", props.height);
   const close = () => { setAction(null); retry(); props.onChanged(); };
   const closeOwn = () => { setOwn(null); retry(); props.onChanged(); };
   if (own && props.account) {
+    if (own === "portal") return <PortalSignIn operations={props.account} onExit={() => setOwn(null)} />;
     const data = { operations: props.account, walletName: props.walletName, height: props.height, onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged };
     return own === "update" && VALIDATOR_KEY_CHANGE_AVAILABLE ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
   }
@@ -125,7 +127,13 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
   return <section className="panel validator-actions">
     <div className="panel-head"><h2><SlidersHorizontal size={18} aria-hidden="true" />{value && !value.validator ? "Before you register" : "Validator actions"}</h2>
       <span className="validator-wallet-name"><WalletMinimal size={15} aria-hidden="true" />{props.walletName}</span></div>
-    <div className="panel-body operation-panel">{body()}</div>
+    <div className="panel-body operation-panel">
+      {props.canSign && props.account && props.operations.pin()?.chainId === PRESETS.testnet.chainId &&
+        <div className="validator-portal"><span>Manage your proposal and contributions at validators.iceroot.com.</span>
+          <button type="button" className="button button-secondary" onClick={() => setOwn("portal")}>Portal sign-in</button>
+        </div>}
+      {body()}
+    </div>
   </section>;
 }
 

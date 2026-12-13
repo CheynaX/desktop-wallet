@@ -100,6 +100,89 @@ fn resolve_for_webview<R: Runtime>(
     state.resolve(dir.as_deref(), profile_id)
 }
 
+/// Host-only sign-in for the validator portal. The host supplies the confirmation dialog.
+/// No relay is opened and the caller cannot supply an origin, a clock or a signing scope.
+#[cfg(desktop)]
+pub fn portal_sign_in<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+    handle: u64,
+    message: &str,
+    confirm: impl FnOnce(&str) -> bool,
+) -> Result<String> {
+    use iceroot_sdk::signin::SignInExpected;
+    use iceroot_sdk_bindings::id::{chain::IdChainHandle, hex_encode, signin::verify_sign_in};
+    use iceroot_sdk_id::signin;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const ORIGIN: &str = "https://validators.iceroot.com";
+    let invalid = || Error::coded("InvalidSignIn", "Invalid validator portal sign-in request.");
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .ok_or_else(invalid)
+    };
+    let state = webview.state::<Iceroot>();
+    let page = state.page(webview.label(), webview.window().label());
+    let profile = resolve_for_webview(&state, webview, profile_id)?;
+    if message.len() > 8192
+        || profile.chain().pinned_chain_id()?.is_none()
+        || profile.chain().pinned_genesis_hash()?.is_none()
+        || state.key_tag(&page.label, handle)? != link::profile_tag(&profile)
+    {
+        return Err(invalid());
+    }
+    // Loading this fixed network also checks both saved pins and the address prefix.
+    let chain = IdChainHandle::load(
+        &profile,
+        r#"{"name":"testnet","chainId":17668,"hrp":"tice","epoch":"2026-12-11T18:00:00Z","genesisHash":"355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454"}"#,
+    )?;
+    let challenge = state.with_id_key(&page.label, handle, |key| {
+        let expected = SignInExpected {
+            origin: Some(ORIGIN),
+            public_key: Some(&hex_encode(&key.public_key()?)),
+            address: Some(&key.address(chain.hrp())?),
+        };
+        signin::parse(chain.chain(), message, &expected, now()?).map_err(|_| invalid())
+    })?;
+    // All fields, including the UTC representation and fixed intent, are canonical at this point.
+    let expiry = message
+        .lines()
+        .find_map(|line| line.strip_prefix("Expires at: "))
+        .ok_or_else(invalid)?;
+    let prompt = format!(
+        "Sign in to {ORIGIN} to manage your validator proposal and contributions.\n\nTestnet account\n{}\n\nMatch code  {}\nExpires at  {expiry}\n\nOnly approve a request you started in your own browser. No transaction or transfer is authorized.",
+        challenge.address,
+        &challenge.nonce[..12]
+    );
+    // Never hold the key lock while the dialog is open. Check the session and expiry again after it.
+    if !confirm(&prompt) {
+        return Err(Error::coded("Declined", "Sign-in cancelled."));
+    }
+    let current = resolve_for_webview(&state, webview, profile_id)?;
+    if link::profile_tag(&current) != link::profile_tag(&profile) {
+        return Err(invalid());
+    }
+    let signed = state.with_id_key(&page.label, handle, |key| {
+        Ok(key.sign_sign_in(&chain, message, ORIGIN, now()? as f64)?)
+    })?;
+    let reply: serde_json::Value = serde_json::from_str(&signed).map_err(|_| invalid())?;
+    let signature = reply["signature"].as_str().ok_or_else(invalid)?;
+    let expected = serde_json::json!({
+        "origin": ORIGIN, "address": challenge.address, "publicKey": challenge.public_key,
+    });
+    verify_sign_in(
+        &chain,
+        message,
+        &expected.to_string(),
+        now()? as f64,
+        signature,
+    )?;
+    state.deliver(&page, signature.to_owned())
+}
+
 /// Validates a new password against the wallet policy (at least 12 characters, valid UTF-8,
 /// within the keystore byte cap). Host-only helper, not exposed as a Tauri command.
 pub fn validate_new_password(password: &Secret) -> Result<()> {

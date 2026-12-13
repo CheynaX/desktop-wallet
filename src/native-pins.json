@@ -37,7 +37,7 @@
     "src-tauri/Cargo.toml": [
       "[package]",
       "name = \"iceroot-wallet\"",
-      "version = \"0.2.6\"",
+      "version = \"0.2.7\"",
       "description = \"IceRoot desktop wallet shell\"",
       "authors = [\"IceRoot\"]",
       "edition = \"2021\"",
@@ -98,6 +98,7 @@
       "rightkit-power = \"=0.1.0\"",
       "",
       "[dev-dependencies]",
+      "time = { version = \"=0.3.55\", features = [\"formatting\"] }",
       "# The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real",
       "# capability file without a display. Only `cargo test` builds it; the app does not.",
       "tauri = { version = \"=2.12.4\", features = [\"test\"] }",
@@ -196,7 +197,7 @@
       "name": "iceroot-wallet-preview",
       "private": true,
       "license": "Apache-2.0",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "type": "module",
       "scripts": {
         "dev": "vite --host 127.0.0.1",
@@ -230,7 +231,7 @@
     "src-tauri/tauri.conf.json": {
       "$schema": "https://schema.tauri.app/config/2",
       "productName": "IceRoot Wallet",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "identifier": "network.iceroot.wallet",
       "build": {
         "beforeDevCommand": "npm run dev",
@@ -448,12 +449,12 @@
     ".github/scripts/release-manifest.mjs": "b07301b4c9d0f66106d7ee3905712a4fdd449c09bb8f8409f4065543c306b683",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/cla.yml": "4d23b9d0124043466c9aee38e94e09e7f89f90f506e8c65903a281132bf7e38b",
-    ".github/workflows/linux-upgrade.yml": "13b269337b3bf1586a0d45cf262f43592231902c920a01536c25c59ed49dd260",
+    ".github/workflows/linux-upgrade.yml": "522a1f769db1922e7af38a7ccfb5a23c344161530b2f1d819b21e5a3ad7a2b4e",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
-    "package-lock.json": "e09a43337dd4876b3856a0d0294be5f018c83a4c05015818cc8c4d88002265bd",
-    "src-tauri/Cargo.lock": "318007843a422fc83739abe88e496f26cee5bb630422c44ced129214ca1c572a",
+    "package-lock.json": "40a2dee00c2cd53a8cf96b1ef4e10a839798c99cf02c13b87d237b7521be6242",
+    "src-tauri/Cargo.lock": "0e8069a1d73b551f8695c1b0753ef34932829463131a5b84146c25c59550a089",
     "src-tauri/tests/all_transaction_types_live.rs": "0cd7b89f484b86101c179e0f3464ba0acf0fd9f96754b4b0b0e1a269b53a0930",
-    "src-tauri/tests/native_flow.rs": "1de0f5d23ff8f6f80e74614c4b36c466061534544e50d21d83377be168f349fb",
+    "src-tauri/tests/native_flow.rs": "1c7a2123d86ae51f8fbba54e4656c43bff5c36c5433e4f7ab44cb056276fe341",
     "src-tauri/tests/validator_register.rs": "e6002dd8813ea5fd9806a10833dd38fc56e9918397dac7050582239d26cfc048"
   },
   "rust": {
@@ -518,6 +519,7 @@
       "            start_over,",
       "            list_orphan_keystores,",
       "            node_request,",
+      "            sign_validator_portal,",
       "            swap_relay,",
       "            verify_swap_offer,",
       "            swap_receipt,",
@@ -694,7 +696,7 @@
     ],
     "app": {
       "name": "iceroot-wallet",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "dependencies": [
         "gio",
         "heartwood-crypto",
@@ -710,6 +712,7 @@
         "tauri-build",
         "tauri-plugin-iceroot",
         "tempfile",
+        "time",
         "tokio",
         "windows"
       ]
@@ -1163,6 +1166,6 @@
   "vendored": {
     "root": "vendor/iceroot-sdk",
     "files": 506,
-    "digest": "ec10d991df8b5abefdf72529a852614eb4ee2df481f8a7ceedec1a161aff85e6"
+    "digest": "a4e6b6d9b811749010c41ffbd14986dbc57bb5d099a2e8484d0a72c2048817fd"
   }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-wallet"
-version = "0.2.6"
+version = "0.2.7"
 description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
@@ -61,6 +61,7 @@ windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectiv
 rightkit-power = "=0.1.0"
 
 [dev-dependencies]
+time = { version = "=0.3.55", features = ["formatting"] }
 # The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
 # capability file without a display. Only `cargo test` builds it; the app does not.
 tauri = { version = "=2.12.4", features = ["test"] }

@@ -16,6 +16,7 @@ export type BridgeCall = { readonly command: string; readonly args: Readonly<Rec
 export type BridgeOptions = {
   /** The default funded public address mock keys answer with, so balances and history are the node's own. */
   readonly address: string;
+  readonly portal?: boolean;
   /** Include a second signing wallet, a tracked wallet and a contact for offline transfer tests. */
   readonly transfer?: { other: string; tracked: string; contact: string };
   /** Seed a signing wallet and return this plugin error for votes that include the named validator. */
@@ -199,6 +200,7 @@ function source(options: BridgeOptions) {
   }
 
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+    sign_validator_portal: args => options.portal && keys.has(Number(args.key)) && args.profileId === unlockedVault?.profileId ? "cd".repeat(3309) : fail("InvalidSignIn"),
     load_app_state: () => { const saved = store.getItem(stateKey); return saved ? JSON.parse(saved) : { version: 2, theme: "dark", userProfiles: [] }; },
     save_app_state: args => { store.setItem(stateKey, JSON.stringify(args.state)); return null; },
     load_profile_index: () => readIndex(),
@@ -210,7 +212,7 @@ function source(options: BridgeOptions) {
       return theme;
     },
     profile_create: args => {
-      if (options.preview || options.voteRefusal || options.transfer) {
+      if (options.portal || options.preview || options.voteRefusal || options.transfer) {
         const wallet = { id: "sample-wallet", name: "Main wallet", kind: "phrase", address: options.address, createdAt: "2026-12-01T12:00:00Z" };
         const wallets = [wallet];
         const contacts = options.transfer
@@ -227,7 +229,7 @@ function source(options: BridgeOptions) {
       if ([...password].length < 12) return fail("InvalidPassword");
       const index = readIndex();
       if (index.profiles.some(entry => entry.id === profile.id)) return fail("ProfileExists");
-      if ((options.voteRefusal || options.transfer) && !options.preview) {
+      if ((options.portal || options.voteRefusal || options.transfer) && !options.preview) {
         for (const wallet of profile.wallets.filter(entry => entry.kind === "phrase")) {
           store.setItem(`bridge-keystore/${profile.id}/${wallet.id}`, keystoreText(WORDS.join(" "), password));
         }
