@@ -1965,6 +1965,7 @@ fn allowed_release_redirect_url(location: &str) -> Result<String, String> {
 
 /// The stable release tag in a GitHub `releases/latest` answer. An answer that does not parse, a
 /// draft or prerelease, or a tag that is not major.minor.patch is an error, never "no update".
+#[cfg(test)]
 fn parse_latest_release_tag(body: &[u8]) -> Result<String, String> {
     let release: LatestRelease = serde_json::from_slice(body)
         .map_err(|_| "Could not read the release answer.".to_string())?;
@@ -2252,6 +2253,7 @@ fn push_release_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
 
 /// The release tag of a whole `releases/latest` answer: any status other than 200 (a rate limit,
 /// a missing release, a server error) is an error, and so is a body the parse refuses.
+#[cfg(test)]
 fn release_tag_from_answer(status: u16, body: &[u8]) -> Result<String, String> {
     if status != 200 {
         return Err(format!("Could not check for updates: status {status}"));
