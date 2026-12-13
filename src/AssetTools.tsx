@@ -58,13 +58,16 @@ export function CreateAsset(props: DataProps) {
     <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
+    <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
       <Field label={`Recipient ${index + 1} address`} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} mono />
       <Field label={`Amount for recipient ${index + 1}`} value={row.amount} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
-    {rows.length < DISTRIBUTION_MAX && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>}
+    {rows.length < DISTRIBUTION_MAX
+      ? <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>
+      : <p className="flow-note" role="status">Maximum of {DISTRIBUTION_MAX} initial recipients reached.</p>}
     <p className="flow-note">Each listed recipient receives their amount at issuance. Your wallet receives the remainder plus any amount you assign to its own address.</p>
     <h3>Document (optional)</h3>
     <Field label="Document address" value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />

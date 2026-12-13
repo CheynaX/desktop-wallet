@@ -93,6 +93,77 @@ test("two recipients entered in either order review the same pairs, in the order
   expect(() => assetCreateRequest(plugin({}).platform, form([{ recipient: FIRST, amount: "1" }, { recipient: ` ${FIRST} `, amount: "2" }]) as never, "", okAddress)).toThrow(/once/);
 });
 
+test("initial distribution supports 65 and 256 recipients and refuses 257 before drafting", async () => {
+  const addr = (index: number) => `tice1recipient${String(index).padStart(4, "0")}`;
+  for (const count of [65, 256]) {
+    const distribution = Array.from({ length: count }, (_, index) => ({ recipient: addr(index), amount: "1" }));
+    const wire = distribution.map(entry => ({ address: entry.recipient, amount: "100" }));
+    const supply = 1000;
+    const remainder = String((supply - count) * 100);
+    const { platform, asked } = plugin(
+      { kind: "asset-create", operation: { name: "Wide", symbol: "WIDE", decimals: 2, supply: String(supply * 100), metadata: null, distribution: wire, creatorRemainder: remainder } },
+      { createdAsset: "dd".repeat(32) },
+    );
+    const shown = await review(assetCreateRequest(platform, { name: "Wide", symbol: "WIDE", decimals: "2", supply: String(supply), metadataUri: "", metadataHash: "", distribution }, "", okAddress));
+    const spec = JSON.parse(asked.find(call => call.name === "id_draft_asset_create")!.args["spec"] as string);
+    expect(spec.distribution).toHaveLength(count);
+    expect(shown.rows.find(row => row.label === "Remainder to this wallet")?.value).toBe(`${supply - count} WIDE`);
+  }
+  const over = Array.from({ length: 257 }, (_, index) => ({ recipient: addr(index), amount: "1" }));
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { name: "Wide", symbol: "WIDE", decimals: "2", supply: "1000", metadataUri: "", metadataHash: "", distribution: over }, "", okAddress)).toThrow(/at most 256 recipients/);
+  expect(asked).toHaveLength(0);
+});
+
+test("asset creation review accounts for no, partial, full, and explicit creator self-allocation", async () => {
+  const mk = (distribution: { recipient: string; amount: string }[], wire: { address: string; amount: string }[], creatorRemainder: string) => {
+    const { platform } = plugin(
+      { kind: "asset-create", operation: { name: "Silver", symbol: "SLV", decimals: 2, supply: "100000", metadata: null, distribution: wire, creatorRemainder } },
+      { createdAsset: "ee".repeat(32) },
+    );
+    return review(assetCreateRequest(platform, { name: "Silver", symbol: "SLV", decimals: "2", supply: "1000", metadataUri: "", metadataHash: "", distribution }, "", okAddress));
+  };
+  // No distribution: whole supply to creator, no separate Total row needed.
+  const none = await mk([], [], "100000");
+  expect(none.rows.find(row => row.label === "Remainder to this wallet")).toMatchObject({ value: "1000 SLV", note: expect.stringMatching(/whole supply goes to this wallet/i) });
+  expect(none.rows.find(row => row.label === "Total to this wallet")).toBeUndefined();
+
+  // Partial distribution without creator listed: remainder only.
+  const partial = await mk([{ recipient: FIRST, amount: "250" }], [{ address: FIRST, amount: "25000" }], "75000");
+  expect(partial.rows.find(row => row.label === "Remainder to this wallet")?.value).toBe("750 SLV");
+  expect(partial.rows.find(row => row.label === "Total to this wallet")).toBeUndefined();
+
+  // Full distribution without creator listed: remainder 0.
+  const fullOther = await mk([{ recipient: FIRST, amount: "1000" }], [{ address: FIRST, amount: "100000" }], "0");
+  expect(fullOther.rows.find(row => row.label === "Remainder to this wallet")).toMatchObject({ value: "0 SLV", note: expect.stringMatching(/entire supply assigned to listed recipients/i) });
+  expect(fullOther.rows.find(row => row.label === "Total to this wallet")).toBeUndefined();
+
+  // Partial distribution with explicit creator self-allocation: remainder + self allocation shown clearly.
+  const partialSelf = await mk(
+    [{ recipient: FIRST, amount: "200" }, { recipient: OWN, amount: "150" }],
+    [{ address: FIRST, amount: "20000" }, { address: OWN, amount: "15000" }],
+    "65000",
+  );
+  expect(partialSelf.rows.find(row => row.label === "Remainder to this wallet")?.value).toBe("650 SLV");
+  expect(partialSelf.rows.find(row => row.label === "Total to this wallet")).toMatchObject({
+    value: "800 SLV",
+    note: expect.stringContaining("650 remainder + 150 explicit allocation"),
+  });
+  expect(partialSelf.rows.find(row => row.value === OWN)?.note).toContain("this wallet");
+
+  // Full distribution with explicit creator self-allocation: remainder 0, total = self allocation.
+  const fullSelf = await mk(
+    [{ recipient: FIRST, amount: "700" }, { recipient: OWN, amount: "300" }],
+    [{ address: FIRST, amount: "70000" }, { address: OWN, amount: "30000" }],
+    "0",
+  );
+  expect(fullSelf.rows.find(row => row.label === "Remainder to this wallet")?.value).toBe("0 SLV");
+  expect(fullSelf.rows.find(row => row.label === "Total to this wallet")).toMatchObject({
+    value: "300 SLV",
+    note: expect.stringContaining("0 remainder + 300 explicit allocation"),
+  });
+});
+
 test("a document address is https or ipfs, visible ASCII, and up to 256 bytes, as the protocol takes it", () => {
   const hash = "ab".repeat(32);
   const long = (length: number) => `https://example.org/${"a".repeat(length - "https://example.org/".length)}`;

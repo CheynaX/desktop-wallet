@@ -138,6 +138,21 @@ test("making an asset asks for a name, a symbol and a supply, and names the docu
   expect(review.disabled).toBe(true);
 });
 
+test("creating an asset displays the 256-recipient capacity through 65 and 256 rows and stops at 256", () => {
+  const { props } = account({});
+  render(<CreateAsset {...props} />);
+  expect(screen.getByText("Up to 256 initial recipients (0 of 256).")).toBeTruthy();
+  const add = screen.getByRole("button", { name: "Add recipient" });
+  for (let i = 0; i < 65; i += 1) fireEvent.click(add);
+  expect(screen.getByText("Up to 256 initial recipients (65 of 256).")).toBeTruthy();
+  expect(screen.getByLabelText("Recipient 65 address")).toBeTruthy();
+  for (let i = 65; i < 256; i += 1) fireEvent.click(add);
+  expect(screen.getByText("Up to 256 initial recipients (256 of 256).")).toBeTruthy();
+  expect(screen.getByLabelText("Recipient 256 address")).toBeTruthy();
+  expect(screen.getByText("Maximum of 256 initial recipients reached.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add recipient" })).toBeNull();
+});
+
 const wireLock = (over: Record<string, unknown>) => ({
   lock_id: LOCK, kind: "time-lock", role: "recipient", sender: "tice1sender", recipient: FUNDED_ADDRESS, amount: "500",
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,
