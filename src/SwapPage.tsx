@@ -4,7 +4,8 @@
 // sides in one step. The plugin builds, previews and signs both; this page checks every preview against the form.
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Copy, FilePenLine, FileSearch } from "lucide-react";
+import { ArrowRight, Copy, FilePenLine, FileSearch, Link2 } from "lucide-react";
+import { SwapConnect } from "./SwapConnect";
 import { subscribeLocks } from "./keys";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
@@ -20,18 +21,29 @@ import { walletPlatform } from "./walletPlatform";
 import "./wallet-flows.css";
 import "./lock-swap.css";
 
-type View = "home" | "make" | "take";
+type View = "connect" | "home" | "make" | "take";
 
 export function SwapPage(props: DataProps) {
   const [view, setView] = useState<View>("home");
   const { release } = useRelease(props.operations);
   const data = { ...props, onExit: () => setView("home") };
   if (release && !release.swaps) return <Unavailable title="Swap" what="swaps" onExit={props.onExit} />;
+  if (view === "connect") {
+    const { operations } = props;
+    const key = JSON.stringify([operations.profileId, operations.wallet().id, operations.wallet().address, operations.pin()]);
+    return <SwapConnect key={key} {...data} />;
+  }
   if (view === "make") return <MakeOffer {...data} />;
   if (view === "take") return <TakeOffer {...data} />;
   return <div className="operation-asset-panels exchange-page">
     <Section title="How would you like to swap?">
       <div className="exchange-options">
+        {props.operations.ticker === "tROOT" && <button type="button" className="exchange-choice swap-connect" aria-labelledby="connect-choice" aria-describedby="connect-help" onClick={() => setView("connect")}>
+          <span className="exchange-icon"><Link2 aria-hidden="true" /></span>
+          <strong id="connect-choice">Connect to Swap</strong>
+          <span id="connect-help">Paste a Desktop link from swap.iceroot.com. Review each Testnet request here.</span>
+          <ArrowRight aria-hidden="true" />
+        </button>}
         <button type="button" className="exchange-choice" aria-labelledby="make-choice" aria-describedby="make-help" onClick={() => setView("make")}>
           <span className="exchange-icon"><FilePenLine aria-hidden="true" /></span>
           <strong id="make-choice">Make an offer</strong>

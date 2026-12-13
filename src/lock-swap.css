@@ -152,3 +152,4 @@
 .swap-terms .flow-facts { margin: 0; }
 .swap-terms .flow-facts > div { display: grid; gap: 4px; padding: 12px 0 0; border: 0; }
 .swap-terms .flow-facts dd { text-align: start; }
+.exchange-options .swap-connect { grid-column: 1 / -1; }

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Core window APIs and the native SDK commands for local keys, keystores, recovery phrases, transfers, burns, votes, names and validator registration and resignation. The wallet signs reviewed transactions and name permissions through the SDK. The SDK resolves the saved profile and chain pin by profile id. Node reads use the app's node_request command.",
+  "description": "Core window APIs and the native SDK commands for local keys, keystores, recovery phrases, transfers, burns, votes, names and validator registration and resignation. The wallet signs reviewed transactions and name permissions through the SDK. The SDK resolves the saved profile and chain pin by profile id. Node reads use the app's node_request command. Native Swap access is limited to authenticated HTTPS POST to https://swap.iceroot.com at /v1/wallet/request, /v1/wallet/claim and /v1/wallet/response.",
   "windows": [
     "main"
   ],
