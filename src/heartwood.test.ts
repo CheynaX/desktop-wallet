@@ -186,3 +186,35 @@ test("reads the network's smallest burn from its configuration, and none when it
   const bad = { ...RECORDED.configuration, milestone: { ...RECORDED.configuration.milestone, "burn.minimumAmount": "0.02" } };
   await expect(new HeartwoodReader(target, replay({ "/network/configuration": bad }).post).configuration()).rejects.toBeInstanceOf(ChainError);
 });
+
+test("a missing name is distinct from relay failure or a malformed binding", async () => {
+  const lookup = async (response: unknown, hrp = "tice") => {
+    const reader = new HeartwoodReader(target, replay({ "/name": response }).post);
+    await reader.configuration();
+    return reader.resolveName("Alice", hrp);
+  };
+  expect(await lookup(new ChainError("refused", "", { status: 404, nodeCode: "name_not_found" }))).toBeNull();
+  for (const failure of [new ChainError("refused", "", { status: 404 }), new ChainError("unavailable", "offline"),
+    new ChainError("refused", "", { status: 500, nodeCode: "name_not_found" })]) {
+    await expect(lookup(failure)).rejects.toBe(failure);
+  }
+  const name = { name: "alice", holder: FUNDED_ADDRESS };
+  for (const bad of [null, {}, { name: "bob", holder: FUNDED_ADDRESS }, { ...name, holder: " " + FUNDED_ADDRESS },
+    { ...name, holder: FUNDED_ADDRESS.slice(0, -1) + "x" }]) {
+    await expect(lookup({ name: bad })).rejects.toMatchObject({ code: "bad-answer" });
+  }
+  await expect(lookup({ name }, "ice")).rejects.toMatchObject({ code: "bad-answer" });
+});
+
+test("activity name reads require the requested address and a canonical public name", async () => {
+  for (const [address, name, expected] of [[FUNDED_ADDRESS, "alder", "alder"], ["other", "alder", undefined],
+    [FUNDED_ADDRESS, "alder\u202e", undefined], [FUNDED_ADDRESS, null, undefined]] as const) {
+    const { calls, post } = replay({ "/account/details": { address, name } });
+    const reader = new HeartwoodReader(target, post);
+    await reader.configuration();
+    expect(await reader.registeredName(FUNDED_ADDRESS)).toBe(expected);
+    expect(calls.slice(2)).toEqual([{ base: RELAY_BASE, route: "/account/details", body: {
+      network_identifier: { blockchain: "iceroot", network: "devnet" }, account_identifier: { address: FUNDED_ADDRESS },
+    } }]);
+  }
+});

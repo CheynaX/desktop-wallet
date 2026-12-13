@@ -13,7 +13,7 @@ const transfer = {
 
 const asset = { value: "9007199254740993001", currency: { decimals: 3, symbol: "GOLD", metadata: { asset_id: "a".repeat(64) } } };
 
-async function openSend(page: Page, withAsset = false) {
+async function openSend(page: Page, withAsset = false, resolve?: (name: string) => string | null) {
   await installBridge(page, { address: recorded.address, transfer });
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
   let spendable = "725684301000000000001";
@@ -27,6 +27,12 @@ async function openSend(page: Page, withAsset = false) {
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     const path = new URL(request.url()).pathname.slice("/api".length);
+    if (path === "/name" && resolve) {
+      const name: string = request.postDataJSON().name;
+      const holder = resolve(name);
+      return holder ? route.fulfill({ headers, json: { name: { name, holder } } })
+        : route.fulfill({ headers, status: 404, json: { code: 2003, message: "name_not_found" } });
+    }
     const address = request.postDataJSON()?.account_identifier?.address;
     if (path === "/account/details") return route.fulfill({ headers, json: { ...recorded.details, address } });
     if (path === "/account/balance") {
@@ -139,3 +145,77 @@ test("Max sends all units of the chosen asset and pays the fee separately in ROO
   await expect(page.getByText(/9007199254740993\.001 GOLD sent/)).toBeVisible();
   expect(await bridgeSent(page)).toMatchObject([{ asset: asset.currency.metadata.asset_id, outputs: [{ address: transfer.other, amount: asset.value }] }]);
 });
+
+for (const token of ["ROOT", "GOLD"]) {
+  const custom = token === "GOLD";
+  test(`${token} Max reviews the current name holder and vetoes a change before signing`, async ({ page }) => {
+    let holder = transfer.other;
+    const requests: string[] = [];
+    await openSend(page, custom, name => {
+      requests.push(name);
+      return name === "genesisbr" ? holder : null;
+    });
+    if (custom) {
+      await page.getByRole("button", { name: "Send from Assets" }).click();
+      await page.getByRole("button", { name: "Send GOLD" }).click();
+    }
+    const recipient = page.getByLabel("Recipient address", { exact: true });
+    const max = page.getByRole("button", { name: "Max", exact: true });
+    const review = page.getByRole("button", { name: "Review transaction" });
+    const sign = page.getByRole("button", { name: "Sign and send" });
+    const facts = page.getByLabel("What you sign");
+    await recipient.fill("NoSuchName");
+    await expect(page.getByText(/No registered name found for nosuchname/)).toBeVisible();
+    await expect(max).toBeDisabled();
+    await expect(review).toBeDisabled();
+    await recipient.fill("GenEsisBR");
+    await expect(page.locator(".recipient-resolution")).toHaveText("genesisbr → " + holder);
+    await max.click();
+    await expect(page.getByLabel("Amount in " + token)).toHaveValue(custom ? "9007199254740993.001" : "1.999");
+    holder = transfer.tracked;
+    await review.click();
+    await expect(facts.locator(".recipient-resolution")).toHaveText("genesisbr → " + holder);
+    const alert = page.getByRole("alert").filter({ hasText: "genesisbr changed hands" });
+    await expect(alert).toContainText(transfer.other);
+    await expect(alert).toContainText(holder);
+    await expect(sign).toBeDisabled();
+    await page.getByRole("checkbox", { name: /I checked the new/ }).check();
+    holder = transfer.contact;
+    await sign.click();
+    await expect(alert).toContainText(holder);
+    await expect(alert).toContainText(transfer.tracked);
+    await expect(sign).toBeDisabled();
+    expect((await bridgeCalls(page)).some(call => call.command.endsWith("id_draft_sign"))).toBe(false);
+    await page.getByRole("button", { name: "Edit details" }).click();
+    await expect(page.locator(".flow-panel-content.is-entering .recipient-resolution")).toHaveText("genesisbr → " + holder);
+    await review.click();
+    await expect(facts.locator(".recipient-resolution")).toHaveText("genesisbr → " + holder);
+    await sign.click();
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    expect(await bridgeSent(page)).toMatchObject([{ outputs: [{ address: holder, amount: custom ? asset.value : "1999000000000000000" }] }]);
+    expect(requests).toEqual(["nosuchname", ...Array(5).fill("genesisbr")]);
+  });
+
+  test(`${token} signs only the addresses of a mixed recipient list`, async ({ page }) => {
+    await openSend(page, custom, name => name === "genesisbr" ? transfer.other : null);
+    if (custom) {
+      await page.getByRole("button", { name: "Send from Assets" }).click();
+      await page.getByRole("button", { name: "Send GOLD" }).click();
+    }
+    await page.getByRole("button", { name: custom ? "Add recipient" : "Multiple recipients" }).click();
+    for (const [index, to] of ["GenesisBR", transfer.tracked].entries()) {
+      await page.getByLabel(`Recipient ${index + 1}${custom ? " address" : ""}`, { exact: true }).fill(to);
+      await page.getByLabel(`Amount in ${token} for recipient ${index + 1}`).fill("0.25");
+    }
+    const mapping = "genesisbr → " + transfer.other;
+    await expect(page.locator(".recipient-resolution")).toHaveText(mapping);
+    await page.getByRole("button", { name: "Review transaction" }).click();
+    const facts = page.getByLabel("What you sign");
+    await expect(facts.locator(".recipient-resolution")).toHaveText(mapping);
+    await expect(facts).toContainText(transfer.tracked);
+    await page.getByRole("button", { name: "Sign and send" }).click();
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    const amount = custom ? "250" : "250000000000000000";
+    expect(await bridgeSent(page)).toMatchObject([{ outputs: [{ address: transfer.other, amount }, { address: transfer.tracked, amount }] }]);
+  });
+}

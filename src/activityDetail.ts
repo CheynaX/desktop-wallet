@@ -17,7 +17,7 @@ const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : []
 const asText = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback);
 const ROOT_ASSET = '0'.repeat(64);
 
-export type ActivityLine = { readonly label: string; readonly value: string; readonly mono?: boolean };
+export type ActivityLine = { readonly label: string; readonly value: string; readonly mono?: boolean; readonly address?: string };
 export type ActivityRow = {
   readonly id: string;
   readonly height: number;
@@ -145,6 +145,8 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const mine = sender === viewer;
   const lines: ActivityLine[] = [];
   const line = (label: string, value: string, mono = false) => lines.push({ label, value, mono });
+  // Keep address fields distinct from other text, including memos and asset metadata.
+  const account = (label: string, address: string, suffix = '') => lines.push({ label, address, value: address + suffix, mono: true });
   const asset = (idText: unknown): string => {
     const value = asText(idText);
     const seen = ops.find(op => op.currency?.id === value)?.currency;
@@ -167,11 +169,11 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       const shown = mine ? total : sum(mineIn);
       headline = `${direction === 'to-self' ? 'To yourself' : direction === 'sent' ? 'Sent' : direction === 'received' ? 'Received' : 'Transfer'} · ${show(shown, currency)}`;
       if (currency && currency.id !== ROOT_ASSET) line('Asset', `${currency.symbol} · ${currency.id}`, true);
-      if (!mine) line('From', sender, true);
+      if (!mine) account('From', sender);
       outputs.forEach((output, index) => {
         const entry = asRecord(output);
         const amount = unitsOf(entry['amount']);
-        if (mine || entry['recipient'] === viewer) line(outputs.length === 1 ? 'To' : `To (${index + 1})`, `${asText(entry['recipient'])} · ${amount === null ? '?' : show(amount, currency)}`, true);
+        if (mine || entry['recipient'] === viewer) account(outputs.length === 1 ? 'To' : `To (${index + 1})`, asText(entry['recipient']), ` · ${amount === null ? '?' : show(amount, currency)}`);
       });
       break;
     }
@@ -189,7 +191,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       break;
     }
     case 'NAME_REGISTER': headline = `Name registered · ${asText(body['name'])}`; break;
-    case 'NAME_CLAIM': headline = `Name claimed · ${asText(body['name'])}`; line('From holder', asText(body['holder']), true); break;
+    case 'NAME_CLAIM': headline = `Name claimed · ${asText(body['name'])}`; account('From holder', asText(body['holder'])); break;
     case 'ASSET_CREATE': {
       const created = ops.find(op => op.currency)?.currency;
       const symbol = asText(body['symbol'], created?.symbol ?? '?');
@@ -203,7 +205,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       for (const entry of distribution) {
         const record = asRecord(entry);
         const amount = unitsOf(record['amount']);
-        line('Given to', `${asText(record['recipient'])} · ${amount === null ? '?' : `${exactAmount(amount, decimals)} ${symbol}`}`, true);
+        account('Given to', asText(record['recipient']), ` · ${amount === null ? '?' : `${exactAmount(amount, decimals)} ${symbol}`}`);
       }
       const metadata = asRecord(body['metadata']);
       if (typeof metadata['uri'] === 'string') line('Metadata', asText(metadata['uri']));
@@ -215,7 +217,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       line('Metadata', typeof metadata['uri'] === 'string' ? asText(metadata['uri']) : 'Removed');
       break;
     }
-    case 'AUTHORITY_PROPOSE': headline = `Asset authority offered · ${asset(body['asset_id'])}`; line('Offered to', asText(body['holder']), true); break;
+    case 'AUTHORITY_PROPOSE': headline = `Asset authority offered · ${asset(body['asset_id'])}`; account('Offered to', asText(body['holder'])); break;
     case 'AUTHORITY_ACCEPT':
     case 'AUTHORITY_CANCEL':
     case 'AUTHORITY_RENOUNCE': headline = `${typeLabel(type)} · ${asset(body['asset_id'])}`; break;
@@ -241,7 +243,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
         if (forYou && record['recipient'] !== viewer) return;
         const amount = unitsOf(record['amount']);
         const lockId = debited.map(op => asText(op.metadata['lock_id']))[index];
-        line(shownEntries.length === 1 ? 'To' : `To (${index + 1})`, `${asText(record['recipient'])} · ${amount === null ? '?' : show(amount, currency)} · opens ${unlockText(record['unlock_slot'], release)}`, true);
+        account(shownEntries.length === 1 ? 'To' : `To (${index + 1})`, asText(record['recipient']), ` · ${amount === null ? '?' : show(amount, currency)} · opens ${unlockText(record['unlock_slot'], release)}`);
         if (lockId) line('Lock id', lockId, true);
       });
       break;
@@ -259,7 +261,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       headline = `${forYou ? 'Hash lock received' : 'Hash lock'} · ${amount === null ? '?' : show(amount, currency)}`;
       if (forYou) direction = 'received';
       line('Asset', asText(body['asset_id']), true);
-      line('Recipient', asText(body['recipient']), true);
+      account('Recipient', asText(body['recipient']));
       line('Hash lock', asText(body['hash_lock']), true);
       line('Refundable from block', String(body['expiry_height'] ?? '?'));
       const lockId = debited.map(op => asText(op.metadata['lock_id']))[0];
@@ -290,8 +292,8 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       headline = youMake || youTake
         ? `Swap · gave ${gave[0] === null ? '?' : show(gave[0], gave[1])} · got ${got[0] === null ? '?' : show(got[0], got[1])}`
         : 'Swap';
-      line('Maker', maker, true);
-      line('Taker', taker, true);
+      account('Maker', maker);
+      account('Taker', taker);
       line('Maker gives', `${giveAmount === null ? '?' : show(giveAmount, named(give))}${named(give) ? '' : ` · ${give}`}`);
       line('Maker wants', `${wantAmount === null ? '?' : show(wantAmount, named(want))}${named(want) ? '' : ` · ${want}`}`);
       if (typeof body['offer_id'] === 'string') line('Offer id', body['offer_id'], true);
@@ -312,7 +314,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     case 'SHARE_DECLARE': headline = 'Reward share declared'; break;
     default: break;
   }
-  if (!mine && sender) { if (!lines.some(entry => entry.label === 'From')) line('From', sender, true); }
+  if (!mine && sender) { if (!lines.some(entry => entry.label === 'From')) account('From', sender); }
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
   return {
     id, height: block['index'] as number, type, sender, fee, memo: asText(meta['memo']), finalized, headline, direction, lines,

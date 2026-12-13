@@ -1,6 +1,6 @@
 // What the Send page keeps of a half-filled form while the page itself goes away and comes back: a
 // connection check that closes the page's gate for a moment, for example. Only non-secret details
-// (the payments, memo and Max choice), never a password, key or preview. It lives in
+// (the payments, name comparisons, memo and Max choice), never a password, key or preview. It lives in
 // memory, for one wallet of one profile at a time, and is dropped when the holder leaves the Send
 // page, when a transfer was sent, and when the page's flow is closed (`clearSendForm`).
 
@@ -13,6 +13,8 @@ export type SendForm = {
   readonly rows: readonly SendFormEntry[];
   readonly memo: string;
   readonly max: MaxQuote;
+  /** Comparison only. A restored form must resolve each name again before drafting. */
+  readonly nameHistory: Map<string, string>;
 };
 
 let saved: { readonly key: string; readonly form: SendForm } | null = null;
