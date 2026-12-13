@@ -373,3 +373,46 @@ test.describe("the app shell on small windows", () => {
     await expect(page.getByRole("button", { name: /^(Show|Hide) labels$/ })).toHaveCount(0);
   });
 });
+
+test("Desktop portal sign-in reviews the account and message before requesting a signature", async ({ page }) => {
+  await installBridge(page, { address: listed.address, portal: true });
+  const chain_id = 17668;
+  const genesis_hash = "355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454";
+  await serveRecorded(page, [], {
+    "/network/configuration": { ...heartwood.configuration, chain_id, genesis_hash, network: "testnet" },
+    "/network/status": { ...heartwood.status, genesis_block_identifier: { index: 1, hash: genesis_hash }, metadata: { ...heartwood.status.metadata, chain_id } },
+    "/indexer/status": { ...heartwood.indexerStatus, chain_id, genesis_hash },
+  });
+  await startProfile(page);
+  await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
+  await completeProfilePassword(page);
+  await openWalletAction(page, "Validator profile");
+  await page.setViewportSize({ width: 1000, height: 620 });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Portal sign-in").click();
+  const publicKey = await page.getByRole("textbox", { name: "Public key" }).inputValue();
+  expect(publicKey).toBe("ab".repeat(1952));
+  const issued = Date.now();
+  const date = (time: number) => new Date(time).toISOString().split(".")[0] + "Z";
+  const message = [
+    "IceRoot Validator Portal sign-in", "Version: 2", "Origin: https://validators.iceroot.com",
+    "URI: https://validators.iceroot.com/login", "Network: testnet", "Algorithm: ml-dsa-65",
+    `Public key: ${publicKey}`, `Address: ${listed.address}`, `Nonce: ${"fe".repeat(32)}`,
+    `Issued at: ${date(issued)}`, `Expires at: ${date(issued + 300000)}`,
+    "Intent: Sign in to manage your validator proposal and contributions.", "No transaction or transfer is authorized.",
+  ].join("\n");
+  await page.getByRole("textbox", { name: "Sign-in message" }).fill(message);
+  await button("Review message").click();
+  await expect(page.getByRole("textbox", { name: "Exact sign-in message" })).toHaveValue(message);
+  await expect(page.getByText("fefefefefefe", { exact: true })).toBeVisible();
+  await expect(button("Sign message")).toBeDisabled();
+  await page.getByRole("checkbox", { name: /codes match/ }).check();
+  await expect(button("Sign message")).toBeEnabled();
+  expect(await page.locator(".flow-panel.is-current").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await button("Sign message").click();
+  await expect(page.getByRole("textbox", { name: "Signature" })).toHaveValue("cd".repeat(3309));
+  await expect(button("Copy signature")).toBeVisible();
+  expect(await bridgeSent(page)).toEqual([]);
+  await button("Done").click();
+  await expect(button("Portal sign-in")).toBeVisible();
+});

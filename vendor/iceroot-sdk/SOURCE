@@ -102,3 +102,7 @@ Check: from the SDK checkout at the commit above,
 shows only the manifest edits and the deletions listed here; the same for vendor/<crate>. The digest of the whole
 tree is pinned in src/native-pins.json ("vendored"), so any change to it is a reviewed change of that file.
 Updating: copy again from a newer SDK commit, redo the edits above, update this file and the pin.
+- Desktop adds a Rust-only portal_sign_in helper to crates/tauri-plugin-iceroot/src/lib.rs.
+  It requires a pinned Testnet profile, checks the site, key, address and times with the SDK
+  sign-in parser, asks the native host for confirmation, then signs and verifies only that message.
+  No general message-signing command or plugin permission is exposed.

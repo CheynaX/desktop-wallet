@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "iceroot-wallet"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "gio",
  "heartwood-crypto",
@@ -1748,6 +1748,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-iceroot",
  "tempfile",
+ "time",
  "tokio",
  "windows",
 ]
