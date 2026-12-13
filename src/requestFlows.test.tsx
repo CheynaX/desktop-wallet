@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
+import { ChainError } from "./shared/wallet-ops/heartwood";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
@@ -498,10 +499,85 @@ test("a validator key change and the reward share are desktop pages with their o
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-test("the list of assets a wallet made says it is a history, and that an authority handed to it is opened by id", () => {
-  const { props } = account({});
-  render(<MyAssets {...props} onOpen={() => undefined} />);
-  expect(screen.getByRole("heading", { name: "Made by this wallet" })).toBeTruthy();
-  expect(screen.getByText(/history of what this wallet made, including assets whose authority it has since handed on/)).toBeTruthy();
-  expect(screen.getByText(/An asset whose authority was handed or offered to this wallet is not listed: open it by its id above/)).toBeTruthy();
+test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {
+  const otherId = "f".repeat(64);
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset/list" && "creator" in body) return { assets: [], total_count: 0 };
+      if (route === "/asset/list" && ("authority_holder" in body || "pending_authority" in body)) {
+        throw new ChainError("refused", "unknown_field", { status: 400, nodeCode: "unknown_field" });
+      }
+      throw new Error(route);
+    },
+  };
+  const onOpen = vi.fn();
+  const { props } = account({}, { reader });
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(screen.getByRole("heading", { name: "Issuance history & authority" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Issuance history" })).toBeTruthy();
+  expect(screen.getByText(/issuance history of assets created by this wallet, including assets whose authority it has since handed on/i)).toBeTruthy();
+  expect(await screen.findByText(/does not yet list authorities held by or offered to an account/i)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Asset id"), { target: { value: otherId } });
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(onOpen).toHaveBeenCalledWith(otherId);
+});
+
+test("when a node supports authority lookups, MyAssets lists held and pending authorities from other issuers alongside Issuance history", async () => {
+  const heldId = "d".repeat(64);
+  const pendingId = "e".repeat(64);
+  const wireAsset = (id: string, symbol: string, name: string, holder: string, pending: string | null) => ({
+    currency: { symbol, decimals: 2, metadata: { asset_id: id } },
+    name,
+    supply: "1000",
+    authorities: { asset: { holder, pending } },
+    metadata: null,
+    created: { creator: "tice1otherissuer" },
+  });
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset/list" && "creator" in body) return { assets: [], total_count: 0 };
+      if (route === "/asset/list" && body["authority_holder"] === FUNDED_ADDRESS) {
+        return { assets: [wireAsset(heldId, "HLD", "Held Coin", FUNDED_ADDRESS, null)], total_count: 1 };
+      }
+      if (route === "/asset/list" && body["pending_authority"] === FUNDED_ADDRESS) {
+        return { assets: [wireAsset(pendingId, "PND", "Pending Coin", "tice1otherissuer", FUNDED_ADDRESS)], total_count: 1 };
+      }
+      throw new Error(route);
+    },
+  };
+  const onOpen = vi.fn();
+  const { props } = account({}, { reader });
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(await screen.findByText("PND · Pending Coin")).toBeTruthy();
+  expect(await screen.findByText("HLD · Held Coin")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Manage PND" }));
+  expect(onOpen).toHaveBeenCalledWith(pendingId);
+  fireEvent.click(screen.getByRole("button", { name: "Manage HLD" }));
+  expect(onOpen).toHaveBeenCalledWith(heldId);
+});
+
+test("creating an asset offers direct Manage asset authority navigation on the sent receipt", async () => {
+  const newAssetId = "a1".repeat(32);
+  const { props, command } = account({
+    kind: "asset-create",
+    operation: { name: "Bronze", symbol: "BRZ", decimals: 2, supply: "10000", metadata: null, distribution: [], creatorRemainder: "10000" },
+  });
+  const orig = command.getMockImplementation();
+  command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    const res = orig ? await orig(name, args) : undefined;
+    if (name === "id_draft_asset_create" && res && typeof res === "object") return { ...res, createdAsset: newAssetId };
+    return res;
+  }) as never);
+  const onManageAsset = vi.fn();
+  render(<CreateAsset {...props} onManageAsset={onManageAsset} />);
+  fireEvent.change(screen.getByLabelText("Asset name"), { target: { value: "Bronze" } });
+  fireEvent.change(screen.getByLabelText("Symbol"), { target: { value: "BRZ" } });
+  fireEvent.change(screen.getByLabelText("Decimals"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Whole supply"), { target: { value: "100" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Manage asset authority" }));
+  expect(onManageAsset).toHaveBeenCalledWith(newAssetId);
 });

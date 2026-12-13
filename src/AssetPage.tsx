@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Coins, Plus, X } from "lucide-react";
 import { PageControls, SortControl, TableSearch } from "./WalletPages";
 import { safeText } from "./walletData";
@@ -26,6 +26,9 @@ type AssetPageProps = Omit<OperationScreenProps, "onExit"> & {
   height?: bigint;
   /** The wallet's full operations: with them the page also burns, takes out, makes and manages assets. */
   account?: AccountOperations;
+  /** Asset id opened directly from an Activity entry or receipt. */
+  initialAssetId?: string | null;
+  onClearInitialAsset?: () => void;
 };
 
 type View =
@@ -37,19 +40,22 @@ type View =
   | { kind: "mine" }
   | { kind: "manage"; id: string };
 
-export function AssetPage({ account, ...props }: AssetPageProps) {
+export function AssetPage({ account, initialAssetId, onClearInitialAsset, ...props }: AssetPageProps) {
   const { value, error, retry } = useOperationRead(props.operations.assetBalances, copy.assetsError, props.height);
-  const [view, setView] = useState<View>({ kind: "list" });
-  const back = () => { setView({ kind: "list" }); retry(); };
+  const [view, setView] = useState<View>(() => (account && initialAssetId ? { kind: "manage", id: initialAssetId } : { kind: "list" }));
+  useEffect(() => {
+    if (account && initialAssetId) setView({ kind: "manage", id: initialAssetId });
+  }, [account, initialAssetId]);
+  const back = () => { onClearInitialAsset?.(); setView({ kind: "list" }); retry(); };
   const held = (asset: AssetBalance): HeldAsset => ({ id: asset.id, symbol: asset.symbol, decimals: asset.decimals, balance: value?.find(item => item.id === asset.id)?.balance ?? 0n });
   if (view.kind === "send") return <AssetTransfer {...props} asset={view.asset} assetBalance={value?.find(item => item.id === view.asset.id)?.balance ?? 0n} onExit={back} />;
   if (account) {
     const data = { ...props, operations: account, onExit: back };
     if (view.kind === "burn") return <BurnAsset {...data} asset={held(view.asset)} />;
     if (view.kind === "exit") return <ExitAsset {...data} asset={held(view.asset)} />;
-    if (view.kind === "create") return <CreateAsset {...data} />;
+    if (view.kind === "create") return <CreateAsset {...data} onManageAsset={id => setView({ kind: "manage", id })} />;
     if (view.kind === "mine") return <MyAssets {...data} onOpen={id => setView({ kind: "manage", id })} />;
-    if (view.kind === "manage") return <ManageAsset {...data} id={view.id} onExit={() => setView({ kind: "mine" })} />;
+    if (view.kind === "manage") return <ManageAsset {...data} id={view.id} onExit={() => { onClearInitialAsset?.(); setView({ kind: "mine" }); }} />;
   }
 
   return <div className="operation-asset-panels">
@@ -58,7 +64,7 @@ export function AssetPage({ account, ...props }: AssetPageProps) {
       <div className="panel-head">
         <h2>Native assets</h2>
         {account && props.canSign && <div className="wt-asset-tools">
-          <button className="button button-secondary" onClick={() => setView({ kind: "mine" })}>Assets I manage</button>
+          <button className="button button-secondary" onClick={() => setView({ kind: "mine" })}>Issuance history &amp; authority</button>
           <button className="button button-primary" onClick={() => setView({ kind: "create" })}><Plus size={15} />Create an asset</button>
         </div>}
       </div>
@@ -73,6 +79,7 @@ export function AssetPage({ account, ...props }: AssetPageProps) {
               <button className="button button-secondary" aria-describedby={id} onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>
               {account && <button className="button button-secondary" aria-label={`Burn ${item.symbol}`} aria-describedby={id} onClick={() => setView({ kind: "burn", asset: item })}>Burn</button>}
               {account && <button className="button button-secondary" aria-label={`Take ${item.symbol} out of this network`} aria-describedby={id} onClick={() => setView({ kind: "exit", asset: item })}>Take out</button>}
+              {account && <button className="button button-secondary" aria-label={`Manage ${item.symbol} authority`} aria-describedby={id} onClick={() => setView({ kind: "manage", id: item.id })}>Manage</button>}
             </div>} />}
     </section>
   </div>;

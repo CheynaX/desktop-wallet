@@ -167,18 +167,69 @@ export async function readAssetInfo(reader: HeartwoodReader, id: string): Promis
   return asset;
 }
 
+/** A slice of assets returned by `/asset/list`, with pagination cursor and total count. */
+export type AssetListPage = { readonly assets: AssetInfo[]; readonly next: number | null; readonly total: number };
+
+async function readAssetListFrom(reader: HeartwoodReader, filter: Json, from = 0): Promise<AssetListPage> {
+  const found: AssetInfo[] = [];
+  let offset = from;
+  let next: number | null = null;
+  let total = from;
+  for (let page = 0; page < 3; page += 1) {
+    const answer = await ask(reader, 'relay', '/asset/list', { ...filter, offset, limit: 100 });
+    const before = found.length;
+    for (const item of list(answer['assets'], 'assets')) found.push(readAsset(item));
+    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count'])
+      ? Math.max(answer['total_count'], from + found.length) : from + found.length;
+    const following = answer['next_offset'];
+    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
+    offset = following;
+    next = following;
+  }
+  return { assets: found, next, total };
+}
+
+/** Issuance history of an account, from `from` on (up to three pages of 100). */
+export async function readCreatedAssetsFrom(reader: HeartwoodReader, address: string, from = 0): Promise<AssetListPage> {
+  return readAssetListFrom(reader, { creator: address }, from);
+}
+
 /** The assets an account created, newest pages first read to the end (at most 300). */
 export async function readCreatedAssets(reader: HeartwoodReader, address: string): Promise<AssetInfo[]> {
-  const found: AssetInfo[] = [];
-  let offset = 0;
-  for (let page = 0; page < 3; page += 1) {
-    const answer = await ask(reader, 'relay', '/asset/list', { creator: address, offset, limit: 100 });
-    for (const item of list(answer['assets'], 'assets')) found.push(readAsset(item));
-    const next = answer['next_offset'];
-    if (typeof next !== 'number' || next <= offset) break;
-    offset = next;
+  return (await readCreatedAssetsFrom(reader, address)).assets;
+}
+
+export type AuthorityRoleFilter = 'holder' | 'pending';
+export type AuthorityAssetsResult = ({ readonly supported: true } & AssetListPage) | { readonly supported: false };
+
+function isUnsupportedAuthorityLookup(reason: unknown): boolean {
+  if (!(reason instanceof ChainError) && (typeof reason !== 'object' || reason === null)) return false;
+  const { code, details } = reason as { code?: unknown; details?: Record<string, unknown> };
+  if (code !== 'refused') return false;
+  const status = details?.['status'];
+  const nodeCode = details?.['nodeCode'];
+  return (typeof status === 'number' && (status === 400 || status === 404 || status === 422 || status === 501))
+    || (typeof nodeCode === 'string' && /^(unknown_field|unsupported|bad_request|invalid_request|route_not_found)$/i.test(nodeCode));
+}
+
+/**
+ * Forward-compatible lookup of assets whose authority an account holds or has been offered.
+ * Returns `{ supported: false }` when the connected node does not yet expose authority list filters
+ * (or ignores unknown filters and returns non-matching entries).
+ */
+export async function readAuthorityAssetsFrom(reader: HeartwoodReader, address: string, role: AuthorityRoleFilter, from = 0): Promise<AuthorityAssetsResult> {
+  const filter = role === 'holder' ? { authority_holder: address } : { pending_authority: address };
+  try {
+    const page = await readAssetListFrom(reader, filter, from);
+    const matches = page.assets.every(asset =>
+      asset.authority.kind === 'held'
+      && (role === 'holder' ? asset.authority.holder === address : asset.authority.pending === address));
+    if (!matches) return { supported: false };
+    return { supported: true, ...page };
+  } catch (reason) {
+    if (isUnsupportedAuthorityLookup(reason)) return { supported: false };
+    throw reason;
   }
-  return found;
 }
 
 export type AssetExit = { readonly id: string; readonly height: number; readonly sender: string; readonly amount: bigint; readonly destination: string };

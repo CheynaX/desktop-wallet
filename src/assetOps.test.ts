@@ -333,6 +333,11 @@ test("every kind of transaction has a label and a readable headline", () => {
     expect(typeLabel(type), type).not.toBe("");
     for (const line of row!.lines) expect(`${line.label}${line.value}`, type).not.toMatch(/undefined|\[object|NaN/);
   }
+  for (const type of ["ASSET_METADATA_UPDATE", "AUTHORITY_PROPOSE", "AUTHORITY_ACCEPT", "AUTHORITY_CANCEL", "AUTHORITY_RENOUNCE"] as const) {
+    const row = describeTransaction(item(type, { asset_id: GLD.id, holder: FIRST, metadata: null }), OWN)!;
+    expect(row.assetId, type).toBe(GLD.id);
+    expect(row.lines.some(line => line.label === "Asset id" && line.value === GLD.id), type).toBe(true);
+  }
 });
 
 test("the members of a registered multisig are numbered from 1, as the Account keys page numbers them", () => {

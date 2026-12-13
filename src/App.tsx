@@ -229,6 +229,7 @@ export default function App() {
   const [requestedPage, setPage] = useState<Page>("overview");
   const [backStack, setBackStack] = useState<Visit[]>([]);
   const [walletTab, setWalletTab] = useState<WalletTab>("activity");
+  const [manageAssetId, setManageAssetId] = useState<string | null>(null);
   const [flowReturn, setFlowReturn] = useState<FlowReturn | null>(null);
   const [openedWallet, setOpenedWallet] = useState<{ profileId: string; walletId: string } | null>(null);
   const [data, setData] = useState<WalletData | null>(null);
@@ -626,6 +627,7 @@ export default function App() {
       setNet(null);
       setData(null);
       setAction(null);
+      setManageAssetId(null);
       setWalletSetup(null);
       setWalletMenu(false);
       setNetworkMenu(false);
@@ -815,6 +817,7 @@ export default function App() {
       setNet(null);
       setData(null);
       setAction(null);
+      setManageAssetId(null);
       setWalletSetup(null);
       setPage("overview");
       return;
@@ -1347,17 +1350,17 @@ export default function App() {
             : walletProps
               ? <WalletOverview {...walletProps} onOpenWallet={openWallet} onWallets={() => navigate("wallets")} onGovernance={() => navigate("governance")} />
               : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />)}
-          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
+          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={selected?.kind === "phrase" ? id => { setManageAssetId(id); navigate("assets"); } : undefined} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps
               ? operationProps
-                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
+                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} initialAssetId={manageAssetId} onClearInitialAsset={() => setManageAssetId(null)}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
                 : <WalletAssets {...walletProps} />
               : <Assets />)}
           {page === "activity" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={activityCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
-            : walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
+            : walletProps ? <WalletActivity {...walletProps} onManageAsset={selected?.kind === "phrase" ? id => { setManageAssetId(id); navigate("assets"); } : undefined} /> : <ActivityPage />)}
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
             : flowNet
@@ -1590,7 +1593,7 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
   return tab[0].toUpperCase() + tab.slice(1);
 }
 
-function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
+function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
   const [showMore, setShowMore] = useState(false);
   const proposalReason = useId();
   const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
@@ -1658,7 +1661,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
         })}
       </nav>
       <div className="wallet-tab-content" key={tab}>
-        {tab === "activity" && (pageProps ? <WalletActivity {...pageProps} embedded calendar={calendar} /> : <p>Connect to read history.</p>)}
+        {tab === "activity" && (pageProps ? <WalletActivity {...pageProps} embedded calendar={calendar} onManageAsset={onManageAsset} /> : <p>Connect to read history.</p>)}
         {tab === "governance" && <section className="wallet-vote">
           <div className="panel-head"><h2>This wallet's vote</h2>
             <button className="text-link" onClick={() => onNavigate("governance")}>Open Validators <ArrowRight size={14} /></button>

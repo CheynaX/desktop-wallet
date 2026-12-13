@@ -44,7 +44,7 @@ test.each(["SILVER", "GOLD"])("each operation identifies its asset when the othe
   render(<AssetPage {...props} account={props.operations as unknown as AccountOperations} canSign privateMode={false}>ROOT balance panel</AssetPage>);
   await screen.findByText(other.id);
   for (const item of [asset, other]) {
-    for (const name of [`Send ${item.symbol}`, `Burn ${item.symbol}`, `Take ${item.symbol} out of this network`]) {
+    for (const name of [`Send ${item.symbol}`, `Burn ${item.symbol}`, `Take ${item.symbol} out of this network`, `Manage ${item.symbol} authority`]) {
       expect(screen.getByRole("button", { name, description: item.id })).toBeTruthy();
     }
   }

@@ -9,7 +9,7 @@ import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
 import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
-import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
+import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { VoteReview, type VoteContext } from "./VoteReview";
@@ -54,6 +54,8 @@ type FlowProps = OperationScreenProps & {
   balance?: bigint | null;
   /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
   sentSummary?: (total: string) => string;
+  /** Optional extra action rendered on the sent receipt (for example, opening the newly created asset's authority view). */
+  sentAction?: (sent: { readonly id: string; readonly after?: readonly ReviewRow[] }) => ReactNode;
   /** The vote table supplies its own submit button and needs the full content width before review. */
   voteTable?: VoteContext;
 };
@@ -117,7 +119,7 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, assetMax, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, voteTable }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, assetMax, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -290,6 +292,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
         <button className="button button-secondary" onClick={() => void copyValue(sent.id, copy.copiedId)}><Copy size={16} /> {copy.copyId}</button>
+        {sentAction?.(sent)}
         <button className="button button-secondary" onClick={onActivity}>{copy.viewActivity}</button>
         <button className="button button-primary" onClick={onExit}>{copy.done}</button>
       </div>
