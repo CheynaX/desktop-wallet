@@ -1769,7 +1769,9 @@ impl PublicPage {
             PublicPage::ValidatorSetup => {
                 Some("https://docs.iceroot.com/network/validators/#go-online")
             }
-            PublicPage::ValidatorFirstBlock => Some("https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
+            PublicPage::ValidatorFirstBlock => {
+                Some("https://docs.iceroot.com/validators/start/#6-start-one-forger")
+            }
         }
     }
 }
@@ -7744,7 +7746,10 @@ mod tests {
                 PublicPage::ValidatorSetup,
                 "https://docs.iceroot.com/network/validators/#go-online",
             ),
-            (PublicPage::ValidatorFirstBlock, "https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
+            (
+                PublicPage::ValidatorFirstBlock,
+                "https://docs.iceroot.com/validators/start/#6-start-one-forger",
+            ),
         ] {
             open_page_with(page, |got| {
                 opened.push(got.to_string());

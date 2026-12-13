@@ -342,14 +342,16 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         <h4>Next: the relay host</h4>
         <pre>{steps.relay.join("\n")}</pre>
         <p className="flow-note">After the registration is in a block, sync the relay. In the relay’s <code>app.json</code>, add the forger’s IP address to <code>remoteAccess</code> in <code>heartwood-p2p</code>. In the forger’s <code>app.json</code>, add the relay’s IP address, P2P port and node ID to <code>relays</code> in <code>heartwood-forger</code>.</p>
-        <p className="flow-note">Core testnet.4 or later can attest a waiting validator on a relay without a hosted list. For testnet.3 or earlier, create the relay’s <code>validators.json</code> with mode 0600 using the example below. If the relay already has a hosted list, add this address to its existing entries. Keep the consensus key file and signing record on the forger host.</p>
+        <p className="flow-note">Current Core releases (v0.1.0-testnet.4 and later, including v0.2.0-testnet.1) can attest a waiting validator on a relay without a hosted list. For testnet.3 or earlier, create the relay’s <code>validators.json</code> with mode 0600 using the example below. If the relay already has a hosted list, add this address to its existing entries. Keep the consensus key file and signing record on the forger host.</p>
         <pre>{JSON.stringify({ format: "heartwood-validator-keys/1", validators: [{ address }] }, null, 2)}</pre>
         <p className="flow-note">Restart the relay after changing its configuration.</p>
         <p className="flow-note"><button type="button" className="text-link" onClick={() => void openGuide("validator-setup", PUBLIC_PAGES.validatorSetup)}>Open the validator setup guide</button></p>
         <h4>Start the forger and sign the first block</h4>
-        <p className="flow-note">On a slot-based network, use <code>--never-signed</code> only if this validator has never signed a block on this chain, including a block that did not reach the chain. Keep one active forger per validator. Use the normal start with an existing signing record. If a record was lost, follow the recovery procedure in the guide.</p>
-        <p className="flow-note">On Core testnet.5 or later, install and start the service once the relay is synced.</p>
+        <p className="flow-note">On a slot-based network, use <code>--never-signed</code> only if this validator has never signed a block on this chain, including a block that did not reach the chain. Keep one active forger per validator. Use the normal start with an existing signing record. If a record was lost or you moved hosts, stay stopped and follow the recovery procedure in the guide; never repeat <code>--never-signed</code> to recover a record.</p>
+        <p className="flow-note">On current Core releases (v0.1.0-testnet.5 and later, including v0.2.0-testnet.1), install and start the user service once the relay is synced (add your passphrase file option as shown in the guide).</p>
         <pre>{steps.firstService}</pre>
+        <p className="flow-note">After your validator signs its first block, verify the written signing record, then reinstall the service without <code>--never-signed</code> and restart normally while keeping the existing record intact.</p>
+        <pre>{steps.afterFirstBlock}</pre>
         <p className="flow-note">On Core testnet.4 or earlier, keep the service stopped and run this command on the forger host using the same data directory as the service. After the first block writes the signing record, stop the foreground forger and start the service normally.</p>
         <pre>{steps.firstRun}</pre>
         <p className="flow-note"><button type="button" className="text-link" onClick={() => void openGuide("validator-first-block", PUBLIC_PAGES.validatorFirstBlock)}>Open the first-block and signing-record guide</button></p>
