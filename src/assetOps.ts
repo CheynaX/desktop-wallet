@@ -414,15 +414,24 @@ export function parseOfferSummary(text: string): OfferSummary {
   };
 }
 
+/** Largest expiry block accepted by the protocol (`u32`). */
+export const OFFER_EXPIRY_MAX = 0xffff_ffff;
+
 /**
- * Why an offer cannot be open until block `expiry` when the chain is at `tip`, or null. The expiry is the first
- * block that no longer includes the offer, and the earliest block a taker's transaction can be in is tip + 1, so an
- * expiry up to tip + 1 can never be taken.
+ * Why an offer cannot expire at block `expiry` when the chain is at `tip`, or null. The expiry is the first
+ * block that excludes the offer, and the earliest block a taker's transaction can be in is tip + 1, so an
+ * expiry up to tip + 1 can never be taken. Fails closed when the current block height is unavailable.
  */
 export function offerExpiryProblem(expiry: string, tip: bigint | undefined): string | null {
   const text = expiry.trim();
-  if (!/^\d+$/.test(text) || BigInt(text) < 1n) return 'Enter the block the offer stays open until.';
-  if (tip !== undefined && BigInt(text) <= tip + 1n) return `The offer must stay open past the next block. Enter block ${(tip + 2n).toString()} or later; the offer ends at the first block you enter.`;
+  if (!/^\d+$/.test(text) || BigInt(text) < 1n) return 'Enter the expiry block (the first block that excludes the offer).';
+  const value = BigInt(text);
+  if (value > BigInt(OFFER_EXPIRY_MAX)) return 'Enter an expiry block up to 4,294,967,295.';
+  if (tip === undefined) return 'The current block height is unavailable. Wait for the network to sync before preparing an offer.';
+  if (value <= tip + 1n) {
+    const next = tip + 1n;
+    return `The expiry block is the first block that excludes the offer. The next block is ${next.toString()}, so enter block ${(tip + 2n).toString()} or later.`;
+  }
   return null;
 }
 
@@ -443,7 +452,8 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
       title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
       rows: [{ label: 'Maker', value: offer.maker, mono: true },
         ...sideRows('You get', offer.give, names, ticker), ...sideRows('You pay', offer.want, names, ticker),
-        { label: 'Offer id', value: offer.id, mono: true }, { label: 'Offer open until block', value: String(offer.expiryHeight) },
+        { label: 'Offer id', value: offer.id, mono: true },
+        { label: 'Expiry block', value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
         { label: 'What it means', value: `Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ${ticker}.` }],
     };
   }, async (link, key) => {

@@ -276,15 +276,22 @@ test("a transaction that is not understood is still listed with its type and nev
   expect(row!.headline).toContain("Something New");
 });
 
-test("an offer can only be open past the next block: a past block, the tip and tip + 1 are refused, tip + 2 is not", () => {
+test("an offer fails closed without a height, enforces the exclusive tip+1 boundary, and rejects u32 overflow", () => {
   const tip = 120n;
-  for (const expiry of ["5", "120", "121"]) expect(offerExpiryProblem(expiry, tip), expiry).toMatch(/block 122 or later/);
+  for (const expiry of ["5", "120", "121"]) {
+    const problem = offerExpiryProblem(expiry, tip);
+    expect(problem, expiry).toMatch(/first block that excludes the offer/i);
+    expect(problem, expiry).toMatch(/block 122 or later/);
+  }
   expect(offerExpiryProblem("122", tip)).toBeNull();
   expect(offerExpiryProblem("9999", tip)).toBeNull();
-  expect(offerExpiryProblem("0", tip)).toMatch(/Enter the block/);
-  expect(offerExpiryProblem("12x", tip)).toMatch(/Enter the block/);
-  // Without a known tip only the form of the number is checked.
-  expect(offerExpiryProblem("3", undefined)).toBeNull();
+  expect(offerExpiryProblem("4294967295", tip)).toBeNull();
+  expect(offerExpiryProblem("4294967296", tip)).toMatch(/4,294,967,295/);
+  expect(offerExpiryProblem("9999999999", tip)).toMatch(/4,294,967,295/);
+  expect(offerExpiryProblem("0", tip)).toMatch(/first block that excludes the offer/i);
+  expect(offerExpiryProblem("12x", tip)).toMatch(/first block that excludes the offer/i);
+  // Missing tip fails closed so an already unusable offer cannot be prepared.
+  expect(offerExpiryProblem("122", undefined)).toMatch(/current block height is unavailable/i);
 });
 
 test("the opening time of a lock follows the chosen display calendar and always says UTC", async () => {

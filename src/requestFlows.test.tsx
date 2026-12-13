@@ -143,15 +143,17 @@ const wireLock = (over: Record<string, unknown>) => ({
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,
 });
 
-function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}) {
+function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}, statusHeight = 40) {
   const relay = { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
   return {
     networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    status: async () => ({ height: statusHeight, hash: "b".repeat(64), timestampMs: 1_700_000_000_000, synced: true, chainId: 27668, genesisHash: "a".repeat(64), finalizedHeight: statusHeight }),
     account: async () => ({ balance: ROOT_BALANCE }), assetBalances: async () => [GOLD],
     post: async (_base: string, route: string, body: Record<string, unknown>) => {
       if (route === "/network/configuration") return relay;
       if (route === "/account/locks") return { locks: locks.filter(lock => lock["role"] === body["role"]) };
       if (route === "/lock") return { lock: { lock_id: LOCK, kind: "htlc", state: "open", ...detail } };
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: statusHeight, hash: "b".repeat(64) }, authentication: { state: "none" } };
       throw new Error(route);
     },
   };
@@ -207,7 +209,7 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "10" } });
   fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
   fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "3" } });
-  fireEvent.change(screen.getByLabelText("Offer stays open until block"), { target: { value: "50" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
   fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("holds •••• ROOT");
@@ -215,6 +217,91 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   rerender(<SwapPage {...props} privateMode={false} />);
   expect(alert.textContent).toContain("holds 5 ROOT");
   expect(command).not.toHaveBeenCalled();
+});
+
+test("making a swap offer fails closed without a live height, refreshes before review and signing, and invalidates aged drafts", async () => {
+  // 1. Missing live height refuses before drafting.
+  const offlineReader = { ...lockReader([]), status: async () => { throw new Error("offline"); } };
+  const offline = account({}, { reader: offlineReader });
+  vi.spyOn(offline.props.operations, "pin").mockReturnValue(pin);
+  render(<SwapPage {...offline.props} height={undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/current block height is unavailable/i);
+  expect(offline.command).not.toHaveBeenCalled();
+  cleanup();
+
+  // 2. Tip+1 is refused on live refresh even when props.height was stale, and tip+2 reaches review with exclusive boundary wording;
+  // advancing the height during review invalidates and releases the draft before signing.
+  let liveHeight = 40;
+  const offerId = "ef".repeat(32);
+  const reader = {
+    ...lockReader([]),
+    status: async () => ({ height: liveHeight, hash: "b".repeat(64), timestampMs: 1_700_000_000_000, synced: true, chainId: 27668, genesisHash: "a".repeat(64), finalizedHeight: liveHeight }),
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/network/configuration") return { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: liveHeight, hash: "b".repeat(64) }, authentication: { state: "none" } };
+      if (route === "/account/locks") return { locks: [] };
+      throw new Error(`${route}:${JSON.stringify(body)}`);
+    },
+  };
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    if (name === "id_draft_offer") {
+      const terms = JSON.parse(String(args["terms"]));
+      return {
+        draft: 7,
+        preview: JSON.stringify({
+          kind: "offer", id: offerId, maker: FUNDED_ADDRESS, give: terms.give, want: terms.want,
+          expiryHeight: terms.expiryHeight, makerNonce: terms.makerNonce,
+          chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
+        }),
+      };
+    }
+    return origCmd ? origCmd(name, args) : undefined;
+  }) as never);
+  const { rerender } = render(<SwapPage {...made.props} height={38n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  // Stale prop height is 38, live height is 40 -> expiry 41 (tip + 1) must be refused on review.
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "41" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/block 42 or later/);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_offer", expect.anything());
+
+  // Expiry 42 (tip + 2) succeeds into review and shows exclusive boundary + last fill block 41.
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  const reviewFacts = within(screen.getByLabelText("What you sign"));
+  expect(reviewFacts.getByText("Expiry block").nextElementSibling?.textContent).toContain("42");
+  expect(reviewFacts.getByText("Expiry block").nextElementSibling?.textContent).toMatch(/first block that excludes the offer/i);
+  expect(reviewFacts.getByText("Last possible fill block").nextElementSibling?.textContent).toBe("41");
+
+  // Live relay advances to 41 right before clicking Sign (even before props.height updates): sign must recheck and refuse without signing.
+  liveHeight = 41;
+  fireEvent.click(screen.getByRole("button", { name: "Sign the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/block 43 or later/);
+  expect(made.command).not.toHaveBeenCalledWith("id_offer_sign", expect.anything());
+  expect(made.command).toHaveBeenCalledWith("id_draft_release", { draft: 7 });
+
+  // Prepare for expiry 43 at liveHeight 41, then advance props.height to 42 -> aged review auto-invalidates without clicking Sign.
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "43" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  rerender(<SwapPage {...made.props} height={42n} />);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/block 44 or later/);
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
 });
 
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
