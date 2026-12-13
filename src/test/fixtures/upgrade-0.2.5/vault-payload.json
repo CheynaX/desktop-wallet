@@ -1,0 +1,63 @@
+{
+  "vaultVersion": 1,
+  "passwordEpoch": 1,
+  "profile": {
+    "id": "savings",
+    "name": "North Shore Savings",
+    "avatarId": "avatar-07",
+    "backgroundId": "fjord",
+    "backgroundMotion": false,
+    "createdAt": "2026-09-25T00:00:00.000Z",
+    "network": {
+      "kind": "testnet",
+      "relay": "https://api-devnet.iceroot.com/api"
+    },
+    "currency": "USD",
+    "hideBalances": false,
+    "selectedWalletId": "signing",
+    "wallets": [
+      {
+        "id": "watch",
+        "name": "Treasury Watch",
+        "kind": "watch",
+        "address": "tice1tracked",
+        "createdAt": "2026-09-25T00:00:00.000Z",
+        "icon": "TW"
+      },
+      {
+        "id": "signing",
+        "name": "Main Savings",
+        "kind": "phrase",
+        "address": "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn",
+        "createdAt": "2026-09-25T00:00:00.000Z",
+        "index": 1,
+        "publicKey": "02abababababababababababababababababababababababababababababababab",
+        "firstAddress": "dFirstAddress",
+        "selection": "{\"mode\":\"diversity\",\"height\":\"80\",\"entries\":[]}",
+        "alerts": {
+          "direction": "both",
+          "minUnits": "2500000000000000000"
+        },
+        "icon": "MS"
+      }
+    ],
+    "contacts": [
+      {
+        "id": "studio",
+        "name": "Cedar Studio",
+        "address": "tice1cedarstudio",
+        "note": "Reference the project code on the invoice.",
+        "icon": "CS"
+      },
+      {
+        "id": "freight",
+        "name": "Harbour Freight",
+        "address": "tice1privatecontactaddress",
+        "note": "Confirm the invoice number.\nUse the second line for the shipment reference.",
+        "icon": "avatar-11"
+      }
+    ],
+    "hideName": true,
+    "badge": "NS"
+  }
+}

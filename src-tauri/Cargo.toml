@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-wallet"
-version = "0.2.5"
+version = "0.2.6"
 description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
@@ -17,8 +17,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
-# Node requests explicitly disable proxies. The GitHub release check uses system and environment
-# proxy settings. Both clients use rustls with the platform's root store and refuse redirects.
+# Check offer witnesses with the same crates already locked by the native signer.
+heartwood-crypto = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages/crypto" }
+heartwood-primitives = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages/primitives" }
+# Node and Swap requests explicitly disable proxies. The GitHub release check uses system and environment
+# proxy settings. All clients use rustls with the platform's root store and refuse redirects.
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
