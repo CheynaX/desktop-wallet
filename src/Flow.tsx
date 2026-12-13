@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowUpRight, Check } from "lucide-react";
 import { useFlowReturn } from "./HeaderNavigation";
 import "./flow.css";
 
-export type FlowStep = { id: string; title: string; summary?: ReactNode };
+export type FlowStep = { id: string; title: string; summary?: ReactNode; sensitive?: boolean };
 export type FlowProps = {
   /**
    * The prefix of the flow's element ids, for content that refers to them: the current step's
@@ -120,7 +120,9 @@ export function Flow({ id: givenId, title, steps, current, onStep, onExit, exitL
             <h2 id={`${id}-${step.id}`} ref={heading} tabIndex={-1}>{step.title}</h2>
           </div> : canReturn ? <button type="button" id={`${id}-${step.id}`} className="flow-folded-step" onClick={() => onStep?.(index)} aria-label={`Return to step ${index + 1}: ${step.title}`}>{label}</button>
             : <div id={`${id}-${step.id}`} className="flow-folded-step">{label}</div>}
-          <PaneContent active={active}>{active ? children : null}</PaneContent>
+          {step.sensitive
+            ? active && <div className="flow-panel-content is-entering">{children}</div>
+            : <PaneContent active={active}>{active ? children : null}</PaneContent>}
         </section>;
       })}
     </div>

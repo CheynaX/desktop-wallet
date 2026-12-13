@@ -167,7 +167,7 @@ export async function phraseProblem(text: string): Promise<string | null> {
     case "too-short": return "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.";
     case "word-count": return `A recovery phrase has 18, 21 or 24 words; this one has ${check.words}.`;
     case "unknown-word": return check.position === undefined ? "One word is not a recovery phrase word." : `Word ${check.position} is not a recovery phrase word.`;
-    case "checksum": return "Check the words and their order: this is not a valid recovery phrase.";
+    case "checksum": return "The recovery phrase checksum failed. Check each word and its position against your backup.";
     default: return "This recovery phrase is not valid.";
   }
 }
