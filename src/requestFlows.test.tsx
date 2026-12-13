@@ -505,7 +505,7 @@ test("the list of assets a wallet made is labeled Issuance history, falls back c
     networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     post: async (_base: string, route: string, body: Record<string, unknown>) => {
       if (route === "/asset/list" && "creator" in body) return { assets: [], total_count: 0 };
-      if (route === "/asset/list" && ("authority_holder" in body || "pending_authority" in body)) {
+      if (route === "/asset/list" && ("holder" in body || "pending" in body)) {
         throw new ChainError("refused", "unknown_field", { status: 400, nodeCode: "unknown_field" });
       }
       throw new Error(route);
@@ -523,39 +523,66 @@ test("the list of assets a wallet made is labeled Issuance history, falls back c
   expect(onOpen).toHaveBeenCalledWith(otherId);
 });
 
-test("when a node supports authority lookups, MyAssets lists held and pending authorities from other issuers alongside Issuance history", async () => {
-  const heldId = "d".repeat(64);
-  const pendingId = "e".repeat(64);
-  const wireAsset = (id: string, symbol: string, name: string, holder: string, pending: string | null) => ({
-    currency: { symbol, decimals: 2, metadata: { asset_id: id } },
+test("when a node supports /asset/list holder and pending filters, MyAssets pages non-issuer offers and tracks held authority transitions", async () => {
+  const alphaId = "8679a91578e23f57583edff436f6cf87057e42d91679b7d5ced41e4ed54142ba";
+  const bravoId = "a969de43e9b39e51a50880ae515211bc56e605f4e578e640d9b6bcf9fd1ad812";
+  const wireAsset = (id: string, symbol: string, name: string, holder: string, pending: string | null, creator: string) => ({
+    currency: { symbol, decimals: 6, metadata: { asset_id: id } },
     name,
-    supply: "1000",
+    supply: "1000000",
     authorities: { asset: { holder, pending } },
     metadata: null,
-    created: { creator: "tice1otherissuer" },
+    created: { creator },
   });
+  let phase: "before" | "accepted" | "transferred" = "before";
   const reader = {
     networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     post: async (_base: string, route: string, body: Record<string, unknown>) => {
-      if (route === "/asset/list" && "creator" in body) return { assets: [], total_count: 0 };
-      if (route === "/asset/list" && body["authority_holder"] === FUNDED_ADDRESS) {
-        return { assets: [wireAsset(heldId, "HLD", "Held Coin", FUNDED_ADDRESS, null)], total_count: 1 };
+      if (route !== "/asset/list") throw new Error(route);
+      if ("creator" in body) return { assets: [], total_count: 0 };
+      if (body["holder"] === FUNDED_ADDRESS) {
+        if (phase === "accepted") {
+          return { assets: [wireAsset(alphaId, "AAA", "Alpha", FUNDED_ADDRESS, null, "tice1creator1")], total_count: 1 };
+        }
+        return { assets: [], total_count: 0 };
       }
-      if (route === "/asset/list" && body["pending_authority"] === FUNDED_ADDRESS) {
-        return { assets: [wireAsset(pendingId, "PND", "Pending Coin", "tice1otherissuer", FUNDED_ADDRESS)], total_count: 1 };
+      if (body["pending"] === FUNDED_ADDRESS) {
+        if (phase === "before") {
+          const offset = Number(body["offset"] ?? 0);
+          if (offset === 0) {
+            return { assets: [wireAsset(alphaId, "AAA", "Alpha", "tice1creator1", FUNDED_ADDRESS, "tice1creator1")], total_count: 2, next_offset: 1 };
+          }
+          return { assets: [wireAsset(bravoId, "BBB", "Bravo", "tice1creator2", FUNDED_ADDRESS, "tice1creator2")], total_count: 2 };
+        }
+        if (phase === "accepted") {
+          return { assets: [wireAsset(bravoId, "BBB", "Bravo", "tice1creator2", FUNDED_ADDRESS, "tice1creator2")], total_count: 1 };
+        }
+        return { assets: [], total_count: 0 };
       }
-      throw new Error(route);
+      throw new Error(`unexpected filter: ${JSON.stringify(body)}`);
     },
   };
   const onOpen = vi.fn();
   const { props } = account({}, { reader });
   render(<MyAssets {...props} onOpen={onOpen} />);
-  expect(await screen.findByText("PND · Pending Coin")).toBeTruthy();
-  expect(await screen.findByText("HLD · Held Coin")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Manage PND" }));
-  expect(onOpen).toHaveBeenCalledWith(pendingId);
-  fireEvent.click(screen.getByRole("button", { name: "Manage HLD" }));
-  expect(onOpen).toHaveBeenCalledWith(heldId);
+  expect(await screen.findByText("AAA · Alpha")).toBeTruthy();
+  expect(await screen.findByText("BBB · Bravo")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Manage AAA" }));
+  expect(onOpen).toHaveBeenCalledWith(alphaId);
+  fireEvent.click(screen.getByRole("button", { name: "Manage BBB" }));
+  expect(onOpen).toHaveBeenCalledWith(bravoId);
+
+  phase = "accepted";
+  cleanup();
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(await screen.findByText("AAA · Alpha")).toBeTruthy();
+  expect(await screen.findByText("BBB · Bravo")).toBeTruthy();
+
+  phase = "transferred";
+  cleanup();
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(await screen.findByText("No pending authority offers for this wallet.")).toBeTruthy();
+  expect(await screen.findByText("This wallet holds no discovered asset authorities.")).toBeTruthy();
 });
 
 test("creating an asset offers direct Manage asset authority navigation on the sent receipt", async () => {

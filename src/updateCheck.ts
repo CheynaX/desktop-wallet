@@ -24,8 +24,8 @@ export type VerifiedRelease = {
 };
 
 export type UpdateStatus =
-  | { readonly state: "available"; readonly version: string; readonly release: VerifiedRelease }
-  | { readonly state: "current"; readonly release?: VerifiedRelease }
+  | { readonly state: "available"; readonly version: string; readonly verified: VerifiedRelease }
+  | { readonly state: "current"; readonly verified?: VerifiedRelease }
   | { readonly state: "unavailable" };
 
 const RELEASE_TAG_PREFIX = "https://github.com/iceroot-network/desktop-wallet/releases/tag/";
@@ -137,8 +137,8 @@ export async function checkForUpdate(current: string = APP_VERSION): Promise<Upd
     const raw = await invoke<unknown>("check_latest_release");
     const release = parseVerifiedRelease(raw);
     if (!release) return { state: "unavailable" };
-    if (isNewerVersion(release.version, current)) return { state: "available", version: release.version, release };
-    return { state: "current", release };
+    if (isNewerVersion(release.version, current)) return { state: "available", version: release.version, verified: release };
+    return { state: "current", verified: release };
   } catch {
     return { state: "unavailable" };
   }

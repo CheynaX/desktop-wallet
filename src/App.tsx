@@ -333,7 +333,7 @@ export default function App() {
     if (!canOpenPages()) return;
     let cancelled = false;
     void checkForUpdate().then(result => {
-      if (!cancelled && result.state === "available") setUpdateAvailable(result.release);
+      if (!cancelled && result.state === "available") setUpdateAvailable(result.verified);
     });
     return () => { cancelled = true; };
   }, []);
@@ -1968,7 +1968,7 @@ function Settings({
       {updateCheck !== "idle" && updateCheck !== "checking" && <div className="settings-copy" role="status">
         {updateCheck.state === "current" ? <p>You're up to date (v{APP_VERSION}).</p>
           : updateCheck.state === "available" ? (() => {
-            const rel = updateCheck.release;
+            const rel = updateCheck.verified;
             const primary = primaryInstaller(rel);
             return <>
               <p>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(primary, setDownloadsFailure); }}>Download update ↗</button></p>

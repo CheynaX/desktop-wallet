@@ -66,7 +66,7 @@ test("simulated 0.1.8 to 0.1.9 transition drives availability, platform installe
   const r019 = makeRelease("0.1.9", "linux");
   native.invoke.mockResolvedValueOnce(r019);
   const available = await checkForUpdate("0.1.8");
-  expect(available).toEqual({ state: "available", version: "0.1.9", release: r019 });
+  expect(available).toEqual({ state: "available", version: "0.1.9", verified: r019 });
   expect(primaryInstaller(r019).name).toBe("IceRoot.Wallet_0.1.9_amd64.AppImage");
   expect(native.invoke).toHaveBeenCalledWith("check_latest_release");
 
@@ -81,7 +81,7 @@ test("simulated 0.1.8 to 0.1.9 transition drives availability, platform installe
   expect(await checkForUpdate("0.1.8")).toEqual({ state: "unavailable" });
 
   native.invoke.mockResolvedValueOnce(makeRelease("0.1.9", "linux"));
-  expect(await checkForUpdate("0.1.9")).toEqual({ state: "current", release: r019 });
+  expect(await checkForUpdate("0.1.9")).toEqual({ state: "current", verified: r019 });
 
   expect(parseVerifiedRelease("v0.1.9")).toBeNull();
   expect(parseVerifiedRelease(null)).toBeNull();
@@ -100,11 +100,11 @@ test("checkForUpdate offers 0.1.10 and 0.1.11 after 0.1.9", async () => {
   const r010 = makeRelease("0.1.10");
   const r011 = makeRelease("0.1.11");
   native.invoke.mockResolvedValueOnce(r010);
-  expect(await checkForUpdate("0.1.9")).toEqual({ state: "available", version: "0.1.10", release: r010 });
+  expect(await checkForUpdate("0.1.9")).toEqual({ state: "available", version: "0.1.10", verified: r010 });
   native.invoke.mockResolvedValueOnce(r011);
-  expect(await checkForUpdate("0.1.10")).toEqual({ state: "available", version: "0.1.11", release: r011 });
+  expect(await checkForUpdate("0.1.10")).toEqual({ state: "available", version: "0.1.11", verified: r011 });
   native.invoke.mockResolvedValueOnce(r011);
-  expect(await checkForUpdate("0.1.11")).toEqual({ state: "current", release: r011 });
+  expect(await checkForUpdate("0.1.11")).toEqual({ state: "current", verified: r011 });
 });
 
 test("a rejected check (rate limit, missing release, server error, oversize answer) is never current", async () => {

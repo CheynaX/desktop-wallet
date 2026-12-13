@@ -85,7 +85,7 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 
 beforeEach(() => {
   testVault.reset();
-  native.check.mockReset().mockResolvedValue({ state: "available", version: "9.9.9", release: VERIFIED_999 });
+  native.check.mockReset().mockResolvedValue({ state: "available", version: "9.9.9", verified: VERIFIED_999 });
   native.open.mockClear(); native.openAsset.mockClear(); native.opened = false;
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);

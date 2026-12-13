@@ -218,7 +218,7 @@ function isUnsupportedAuthorityLookup(reason: unknown): boolean {
  * (or ignores unknown filters and returns non-matching entries).
  */
 export async function readAuthorityAssetsFrom(reader: HeartwoodReader, address: string, role: AuthorityRoleFilter, from = 0): Promise<AuthorityAssetsResult> {
-  const filter = role === 'holder' ? { authority_holder: address } : { pending_authority: address };
+  const filter = role === 'holder' ? { holder: address } : { pending: address };
   try {
     const page = await readAssetListFrom(reader, filter, from);
     const matches = page.assets.every(asset =>
