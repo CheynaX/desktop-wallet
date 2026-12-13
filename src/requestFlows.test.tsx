@@ -191,6 +191,83 @@ test("an empty wallet shows one lock inbox with both ways to start a payment", a
   expect(await screen.findByLabelText("Expiry block")).toBeTruthy();
 });
 
+test("time-lock scheduling rejects skipped local hours, offers both UTC offsets for repeated hours, and supports explicit UTC mode", async () => {
+  const procEnv = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+  const previousTz = procEnv["TZ"];
+  procEnv["TZ"] = "America/New_York";
+  try {
+    const recipient = "tice1recipient0000";
+    const epochUnix = 1_700_000_000;
+    const blockTime = 8;
+    const slotFor = (iso: string) => Math.ceil((Date.parse(iso) / 1000 - epochUnix) / blockTime);
+    const reader = lockReader([]);
+    const made = account({ kind: "time-lock-transfer", operation: { asset: "0".repeat(64), entries: [] } }, { reader });
+    vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+    render(<LocksPage {...made.props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+    const review = await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
+    fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+
+    // Skipped hour (2027-03-14 02:30 in America/New_York) is rejected inline and blocks review.
+    fireEvent.change(screen.getByLabelText("Opens at"), { target: { value: "2027-03-14T02:30" } });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/does not exist/i);
+    expect(review.disabled).toBe(true);
+
+    // Repeated hour (2027-11-07 01:30 in America/New_York) requires explicit offset selection and resolves both instants.
+    fireEvent.change(screen.getByLabelText("Opens at"), { target: { value: "2027-11-07T01:30" } });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/happens twice/i);
+    expect(review.disabled).toBe(true);
+    const offsetSelect = screen.getByLabelText("UTC offset for repeated time") as HTMLSelectElement;
+    expect(Array.from(offsetSelect.options).map(option => option.textContent)).toEqual([
+      "Choose which occurrence",
+      "UTC-04:00 (2027-11-07 05:30 UTC)",
+      "UTC-05:00 (2027-11-07 06:30 UTC)",
+    ]);
+
+    fireEvent.change(offsetSelect, { target: { value: "-240" } });
+    expect(review.disabled).toBe(false);
+    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
+
+    fireEvent.change(offsetSelect, { target: { value: "-300" } });
+    expect(review.disabled).toBe(false);
+    expect(screen.getByText(/Opens 2027-11-07 06:30 UTC/)).toBeTruthy();
+
+    // Switching to explicit UTC mode converts to 06:30 UTC and drafts the exact slot for 05:30 UTC when edited.
+    fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+    const utcInput = screen.getByLabelText("Opens at (UTC)") as HTMLInputElement;
+    expect(utcInput.value).toBe("2027-11-07T06:30");
+    fireEvent.change(utcInput, { target: { value: "2027-11-07T05:30" } });
+    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
+    const expectedSlot = slotFor("2027-11-07T05:30:00Z");
+    const origCmd = made.command.getMockImplementation();
+    made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+      if (name === "id_draft_time_lock_transfer") {
+        const entries = JSON.parse(String(args["entries"]));
+        return {
+          draft: 9,
+          preview: JSON.stringify({
+            id: "cc".repeat(32), kind: "time-lock-transfer", sender: FUNDED_ADDRESS, fee: "1000", nonce: "1",
+            memo: "", chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
+            operation: { asset: "0".repeat(64), entries },
+          }),
+          escrowIds: ["dd".repeat(32)],
+        };
+      }
+      return origCmd ? origCmd(name, args) : undefined;
+    }) as never);
+    fireEvent.click(review);
+    await screen.findByRole("button", { name: "Sign and send" });
+    const draftCall = made.command.mock.calls.find(call => call[0] === "id_draft_time_lock_transfer");
+    expect(draftCall).toBeTruthy();
+    const draftedEntries = JSON.parse(String((draftCall![1] as Record<string, unknown>)["entries"]));
+    expect(draftedEntries[0].unlockSlot).toBe(expectedSlot);
+  } finally {
+    if (previousTz === undefined) delete procEnv["TZ"];
+    else procEnv["TZ"] = previousTz;
+  }
+});
+
 test("private locks obscure amounts in the inbox and the accessible claim label", async () => {
   const { props } = account({}, { reader: lockReader([wireLock({})]) });
   const { rerender } = render(<LocksPage {...props} privateMode />);
