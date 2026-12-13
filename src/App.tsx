@@ -64,7 +64,7 @@ import { NetworkFlow } from "./NetworkFlow";
 import { networkNoun, notLiveNote } from "./networkText";
 import { APP_VERSION } from "./appVersion";
 import { canOpenPages } from "./openPage";
-import { checkForUpdate, openDownloadsReporting, type UpdateStatus } from "./updateCheck";
+import { checkForUpdate, openDownloadsReporting, openReleaseAssetReporting, primaryInstaller, type UpdateStatus, type VerifiedRelease } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
 import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
 import type { PickedNetwork } from "./networks";
@@ -283,7 +283,7 @@ export default function App() {
   const inactivityLock = useRef<InactivityLock | null>(null);
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
   const [creationNotice, setCreationNotice] = useState("");
-  const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState<VerifiedRelease | null>(null);
   const [downloadsFailure, setDownloadsFailure] = useState("");
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const navHintTarget = useRef<HTMLElement | null>(null);
@@ -333,7 +333,7 @@ export default function App() {
     if (!canOpenPages()) return;
     let cancelled = false;
     void checkForUpdate().then(result => {
-      if (!cancelled && result.state === "available") setUpdateAvailable(result.version);
+      if (!cancelled && result.state === "available") setUpdateAvailable(result.release);
     });
     return () => { cancelled = true; };
   }, []);
@@ -1299,7 +1299,27 @@ export default function App() {
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <ReportFlowReturn.Provider value={setFlowReturn}>
       <main ref={contentArea} className="content" data-page={page}><div key={requestedPage} className="page-frame">
-        {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
+        {updateAvailable && !updateDismissed && (() => {
+          const primary = primaryInstaller(updateAvailable);
+          return <div className="update-banner" role="status">
+            <span><strong>IceRoot Wallet v{updateAvailable.version} is available.</strong></span>
+            <div className="update-banner-actions">
+              <button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(primary, setDownloadsFailure); }}>Download update ↗</button>
+              <button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button>
+            </div>
+            <details className="update-banner-files">
+              <summary>Installers &amp; verification files ({updateAvailable.tag})</summary>
+              <div className="update-banner-links">
+                {updateAvailable.installers.map(asset => <button key={asset.name} type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(asset, setDownloadsFailure); }}>{asset.name} ↗</button>)}
+                <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(updateAvailable.manifest, setDownloadsFailure); }}>{updateAvailable.manifest.name} ↗</button>
+                {updateAvailable.verification.map(asset => <button key={asset.name} type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(asset, setDownloadsFailure); }}>{asset.name} ↗</button>)}
+                <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting({ name: "release", url: updateAvailable.releaseUrl }, setDownloadsFailure); }}>Release notes ↗</button>
+              </div>
+              <small>Manifest SHA-256: <code>{updateAvailable.manifestSha256}</code>{updateAvailable.gpgFingerprint ? <> · GPG <code>{updateAvailable.gpgFingerprint}</code></> : updateAvailable.signingIdentity ? <> · Signer {updateAvailable.signingIdentity}</> : null}</small>
+            </details>
+            {downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}
+          </div>;
+        })()}
         {subpage && <div className="wallet-trail">
           <button type="button" className="wallet-return" title={`Back to ${subpage.name}`} disabled={persisting || deleting}
             onClick={() => navigate("walletDetail")}><ArrowLeft size={16} aria-hidden="true" />Back to wallet</button>
@@ -1945,7 +1965,27 @@ function Settings({
         {canOpenPages() && <button type="button" className="button button-ghost" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Downloads ↗</button>}
       </div>
       {downloadsFailure && <p className="settings-copy" role="alert">{downloadsFailure}</p>}
-      {updateCheck !== "idle" && updateCheck !== "checking" && <p className="settings-copy" role="status">{updateCheck.state === "current" ? `You're up to date (v${APP_VERSION}).` : updateCheck.state === "available" ? <>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button></> : "Could not check for updates right now."}</p>}
+      {updateCheck !== "idle" && updateCheck !== "checking" && <div className="settings-copy" role="status">
+        {updateCheck.state === "current" ? <p>You're up to date (v{APP_VERSION}).</p>
+          : updateCheck.state === "available" ? (() => {
+            const rel = updateCheck.release;
+            const primary = primaryInstaller(rel);
+            return <>
+              <p>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(primary, setDownloadsFailure); }}>Download update ↗</button></p>
+              <details>
+                <summary>Installers &amp; verification files ({rel.tag})</summary>
+                <div className="data-actions">
+                  {rel.installers.map(asset => <button key={asset.name} type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(asset, setDownloadsFailure); }}>{asset.name} ↗</button>)}
+                  <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(rel.manifest, setDownloadsFailure); }}>{rel.manifest.name} ↗</button>
+                  {rel.verification.map(asset => <button key={asset.name} type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting(asset, setDownloadsFailure); }}>{asset.name} ↗</button>)}
+                  <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openReleaseAssetReporting({ name: "release", url: rel.releaseUrl }, setDownloadsFailure); }}>Release notes ↗</button>
+                </div>
+                <small>Manifest SHA-256: <code>{rel.manifestSha256}</code></small>
+              </details>
+            </>;
+          })()
+          : <p>Could not check for updates right now.</p>}
+      </div>}
     </section>
     <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
