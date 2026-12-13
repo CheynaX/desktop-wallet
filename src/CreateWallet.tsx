@@ -15,7 +15,7 @@ import { placementsComplete, placementsCorrect, verifyChallenge } from "./phrase
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseGuidance } from "./RecoveryPhraseDialog";
 import { PhraseCard } from "./PhraseCard";
-import { PhraseGuard } from "./phraseGuard";
+import { PhraseFields, unknownWords } from "./PhraseFields";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
@@ -52,8 +52,9 @@ export function CreateWalletFlow({
   const [handle, setHandle] = useState<number | null>(null);
   const handleRef = useRef<number | null>(null);
   const [phrase, setPhrase] = useState("");
-  // The phrase an import is typed as, checked natively; it goes to native once to be sealed under the profile vault.
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useState<string[]>(() => Array(24).fill(""));
+  const [hidden, setHidden] = useState(false);
+  const [valid, setValid] = useState(false);
   const [typedProblem, setTypedProblem] = useState<string | null>(null);
   // Whether Backup's card has shown its words since the step opened; "I've written it down" waits for it.
   const [phraseShown, setPhraseShown] = useState(false);
@@ -127,10 +128,13 @@ export function CreateWalletFlow({
   const words = phrase ? phrase.split(" ") : [];
   const slots = challenge?.slots ?? [];
   const bank = challenge?.bank ?? [];
-  const phraseReady = mode === "import" ? typed.trim() !== "" && typedProblem === null : words.length > 0;
+  const phraseReady = mode === "import" ? valid : words.length > 0;
   const nameReady = name.trim().length > 0;
   const complete = challenge !== null && placementsComplete(slots, placements);
-  const placedWords = new Set(Object.values(placements));
+  const answers = words.map((_, index) => placements[index] ?? "");
+  const placedWords = new Set(slots.map(slot => placements[slot]));
+  const mismatches = complete ? answers.flatMap((answer, index) =>
+    answer && answer !== words[index] ? [index + 1] : []) : [];
 
   // Placing or returning a word removes the focused button, so focus moves to where the next action is.
   useEffect(() => {
@@ -144,6 +148,7 @@ export function CreateWalletFlow({
     if (busy) return;
     // Leaving Backup unmounts its card, which comes back covered, so its words count as unseen again.
     if (step === 0 && next !== 0) setPhraseShown(false);
+    if (step === 1 && next === 0) { setPlacements({}); setAnnouncement(""); setChecked(false); }
     setError(""); setStep(next);
   }
   /**
@@ -176,30 +181,49 @@ export function CreateWalletFlow({
     if (slot === undefined) return;
     const next = { ...placements, [slot]: word };
     focusAfterPlacement.current = placementsComplete(slots, next) ? "verify" : bank.find(item => item !== word && !placedWords.has(item)) ?? null;
-    setError(""); setAnnouncement(`${word} placed as word ${slot + 1}.`); setPlacements(next);
+    setError(""); setAnnouncement(`Word ${slot + 1} filled.`); setPlacements(next);
   }
-  function returnWord(slot: number) {
-    const word = placements[slot];
-    if (word === undefined) return;
-    const next = { ...placements };
-    delete next[slot];
-    focusAfterPlacement.current = word;
-    setError(""); setAnnouncement(`${word} returned to the bank.`); setPlacements(next);
+  function editAnswers(next: string[], problem?: string) {
+    const placed: Placements = {};
+    next.forEach((word, index) => { if (word) placed[index] = word; });
+    setChecked(false);
+    setPlacements(placed);
+    setAnnouncement("");
+    setError(problem ?? "");
   }
-  /** Checks a typed phrase natively as it is typed; only whether it passes is kept besides the text. */
+
+  // Invalidate the last result immediately, including on a rejected paste.
   const typedCheck = useRef(0);
-  async function checkTyped(value: string) {
-    const ticket = typedCheck.current += 1;
-    if (value.trim() === "") { setTypedProblem(null); return; }
+  async function checkTyped(next: string[], issue?: string) {
+    const ticket = ++typedCheck.current;
+    setTyped(next);
+    setValid(false);
+    setTypedProblem(issue ?? null);
+    if (issue || next.includes("") || unknownWords(next).length) return;
     try {
-      const problem = await phraseProblem(value.trim());
-      if (typedCheck.current === ticket) setTypedProblem(problem);
-    } catch (reason) { if (typedCheck.current === ticket) setTypedProblem(pqErrorText(reason, "The phrase could not be checked")); }
+      const problem = await phraseProblem(next.join(" "));
+      if (typedCheck.current !== ticket || !mounted.current) return;
+      setTypedProblem(problem);
+      setValid(problem === null);
+    } catch {
+      if (typedCheck.current === ticket && mounted.current) setTypedProblem("Could not check the phrase. Edit a word to try again.");
+    }
   }
+
+  function leave() {
+    ++typedCheck.current;
+    setValid(false);
+    setTyped(Array(24).fill(""));
+    setTypedProblem(null);
+    setPlacements({});
+    setAnnouncement("");
+    onExit();
+  }
+
   /** Checks the placed words. */
   function verify() {
-    if (busy || !complete) return;
-    if (!placementsCorrect(words, slots, placements)) { setError("Some words aren’t in the right place. Tap a placed word to return it to the bank."); return; }
+    if (busy || !complete || error || mismatches.length) return;
+    if (!placementsCorrect(words, slots, placements)) return;
     setChecked(true); setAnnouncement(""); changeStep(2);
   }
 
@@ -215,7 +239,7 @@ export function CreateWalletFlow({
         if (lockCount() !== locksBefore) throw new Error("The profile locked before this wallet was secured. Nothing was saved.");
         const walletId = crypto.randomUUID();
         const sealedInfo = mode === "import"
-          ? await sealTypedWithVault(profileId, walletId, typed)
+          ? await sealTypedWithVault(profileId, walletId, typed.join(" "))
           : await sealNewWithVault(profileId, walletId, handle!);
         result = { id: walletId, address: sealedInfo.address, publicKey: sealedInfo.publicKey };
         if (mode === "create") handleRef.current = null;
@@ -229,7 +253,7 @@ export function CreateWalletFlow({
       }
       // Sealed and written to disk under the profile password: drop phrase and challenge state immediately.
       sealedRef.current = result;
-      setSealed(result); setPhrase(""); setTyped(""); setHandle(null); setChallenge(null); setPlacements({}); setAnnouncement("");
+      setSealed(result); setPhrase(""); setTyped(Array(24).fill("")); setValid(false); setHandle(null); setChallenge(null); setPlacements({}); setAnnouncement("");
     }
     finishingRef.current = true;
     try {
@@ -252,50 +276,44 @@ export function CreateWalletFlow({
   }
 
   const controls = onLock && <div className="wallet-setup-controls">
-    <BackButton onBack={busy ? undefined : onExit} />
+    <BackButton onBack={busy ? undefined : leave} />
     <LockNowButton onLock={onLock} />
   </div>;
   return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner} controls={controls}>
     <Flow title={mode === "import" ? "Import a wallet" : "Create a new wallet"} steps={mode === "import" ? [
-      { id: "phrase", title: "Recovery phrase" },
+      { id: "phrase", title: "Recovery phrase", sensitive: true },
       { id: "save", title: "Name & save" }
     ] : [
       { id: "phrase", title: "Backup", summary: `${words.length || 24} words` },
-      { id: "verify", title: "Verify", summary: checked ? "Checked" : undefined },
+      { id: "verify", title: "Verify", sensitive: true, summary: checked ? "Checked" : undefined },
       { id: "save", title: "Name & save" }
-    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : onExit}>
+    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : leave}>
       <div className="profile-flow-content" aria-busy={busy || (mode === "create" && !phrase && !sealed)}>
         {step === 0 && mode === "import" && <>
           <h2>Enter your recovery phrase</h2>
-          <p className="profile-flow-lead">The 18, 21 or 24 words of the wallet you want to add. They go to the wallet's secure side once and are encrypted under your profile password.</p>
-          <label className="field"><span>Recovery phrase</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={typed} disabled={busy} onChange={event => { setTyped(event.target.value); void checkTyped(event.target.value); }} /><small>{typedProblem ?? "18, 21 or 24 words."}</small></label>
+          <p className="profile-flow-lead">Enter one word per field in order. You can also paste the whole phrase into any field. Only import a phrase on a device you trust.</p>
+          <PhraseFields words={typed} onChange={checkTyped} hidden={hidden} onHide={setHidden} message={typedProblem} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || busy} onClick={() => changeStep(2)}>Continue <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={leave}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || busy} onClick={() => changeStep(2)}>Continue <ArrowRight size={16} /></button></div>
         </>}
         {step === 0 && mode === "create" && <>
           <h2>Save your recovery phrase</h2>
           <RecoveryPhraseGuidance className="profile-flow-lead" />
           <PhraseCard words={words} size={words.length || 24} pending={!error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>} onReveal={() => setPhraseShown(true)} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button>{error && !phraseReady && <button type="button" className="button button-secondary" onClick={() => setPhraseAttempt(count => count + 1)}>Try again</button>}<button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => void toVerify()}>I’ve written it down <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={leave}><ArrowLeft size={16} /> Back</button>{error && !phraseReady && <button type="button" className="button button-secondary" onClick={() => setPhraseAttempt(count => count + 1)}>Try again</button>}<button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => void toVerify()}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
         {step === 1 && mode === "create" && <>
-          <PhraseGuard />
           <h2>Verify recovery phrase</h2>
-          <p className="profile-flow-lead">Select the missing words in the correct order. Blurred slots are already filled; tap a placed word to return it to the bank.</p>
-          <div className="phrase-grid-frame"><ol className="phrase-grid">{words.map((word, index) => {
-            const open = slots.includes(index);
-            const placed = placements[index];
-            if (!open) return <li key={index} className="verify-filled"><span className="phrase-index">{index + 1}</span><span className="phrase-word verify-blurred" aria-hidden="true">{word}</span><span className="create-wallet-sr">Already filled</span></li>;
-            if (placed === undefined) return <li key={index} className="verify-open"><span className="phrase-index">{index + 1}</span><span className="verify-placeholder">Empty</span></li>;
-            return <li key={index} className="verify-placed"><button type="button" onClick={() => returnWord(index)} aria-label={`Word ${index + 1}: ${placed}. Return it to the bank`}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{placed}</span></button></li>;
-          })}</ol></div>
-          <div className="word-bank" role="group" aria-label="Word bank">{bank.map(word => placedWords.has(word)
-            ? <span key={word} className="word-chip is-used" aria-hidden="true">{word}</span>
-            : <button key={word} ref={element => { if (element) bankButtons.current.set(word, element); else bankButtons.current.delete(word); }} type="button" className="word-chip" disabled={complete} onClick={() => placeWord(word)}>{word}</button>)}</div>
-          <p className="create-wallet-sr" role="status">{announcement}</p>
-          {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button ref={verifyButton} className="button button-primary" disabled={!complete} onClick={verify}>Verify phrase <Check size={16} /></button></div>
+          <p className="profile-flow-lead">Type the three missing words or choose them below in order. The covered words are already filled. You can edit any field.</p>
+          <PhraseFields words={answers} slots={slots} mismatches={mismatches} onChange={editAnswers} hidden={hidden} onHide={setHidden}
+            message={error || (mismatches.length ? `Some words aren’t in the right place. Check ${mismatches.length === 1 ? "word" : "words"} ${mismatches.join(", ")}.` : null)}>
+            <div className="word-bank" role="group" aria-label="Word bank">{bank.map(word => placedWords.has(word)
+              ? <span key={word} className="word-chip is-used" aria-hidden="true">{word}</span>
+              : <button key={word} ref={element => { if (element) bankButtons.current.set(word, element); else bankButtons.current.delete(word); }} type="button" className="word-chip" disabled={complete} onClick={() => placeWord(word)}>{word}</button>)}</div>
+            <p className="create-wallet-sr" role="status">{announcement}</p>
+          </PhraseFields>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button ref={verifyButton} className="button button-primary" disabled={!complete || !!error || mismatches.length > 0} onClick={verify}>Verify phrase <Check size={16} /></button></div>
         </>}
         {step === 2 && <form onSubmit={saveWallet}>
           <h2>Name and save</h2>

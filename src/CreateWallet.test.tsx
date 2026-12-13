@@ -319,7 +319,7 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
     await screen.findByRole("group", { name: "Word bank" });
     // Verify again after Backup: a new challenge, with nothing placed.
-    expect(screen.queryByRole("button", { name: /Return it to the bank$/ })).toBeNull();
+    expect(document.querySelector(".verify-placed input")).toBeNull();
     expect(writeText).not.toHaveBeenCalled();
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
@@ -341,6 +341,29 @@ test("refuses words in the wrong places, asks for no password, and saves nothing
   await screen.findByText(/aren’t in the right place/);
   expect(screen.queryByLabelText(/^Password/, { selector: "input" })).toBeNull();
   expect(onFinish).not.toHaveBeenCalled();
+});
+
+test("verification compares every pasted word, allows a single correction and clears the fields on leaving", async () => {
+  render(<CreateWalletFlow theme="light" profileId="test" onFinish={vi.fn()} onExit={vi.fn()} />);
+  const words = await backupWords();
+  confirmBackup();
+  const covered = document.querySelector<HTMLInputElement>(".verify-filled input")!;
+  const number = Number(covered.closest("li")!.querySelector(".phrase-index")!.textContent);
+  const candidate = [...words];
+  candidate[number - 1] = words[number % words.length];
+  fireEvent.paste(covered, { clipboardData: { getData: () => candidate.join(" ").toUpperCase() } });
+  const verify = screen.getByRole<HTMLButtonElement>("button", { name: /Verify phrase/ });
+  expect(verify.disabled).toBe(true);
+  expect(covered.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByText(new RegExp(`Check word ${number}\\.`))).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Hide words" }));
+  expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
+  fireEvent.change(covered, { target: { value: words[number - 1] } });
+  expect(verify.disabled).toBe(false);
+  fireEvent.click(verify);
+  expect(covered.value).toBe("");
+  expect(document.querySelector(".word-fields")).toBeNull();
+  expect(made.sealed).toHaveLength(0);
 });
 
 test("Back from Verify shows the same words, and Back from Backup leaves without saving", async () => {
@@ -448,13 +471,13 @@ test("while the words show, copy, cut, the menu, a drag and the save and print k
   expect(fireEvent.keyDown(document.body, { key: "a", code: "KeyA", ctrlKey: true })).toBe(true);
   expect(fireEvent.keyDown(document.body, { key: "s", code: "KeyS" })).toBe(true);
 
-  // The Verify step's own guard: its blurred words and its word bank, once the Backup pane is gone
+  // The Verify step's own guard: its covered fields and its word bank, once the Backup pane is gone
   // (looked up in the whole document, since the pane that folds away is hidden from roles).
   confirmBackup();
   const bank = await screen.findByRole("group", { name: "Word bank" });
   await vi.waitFor(() => expect(document.querySelector("[aria-label='Recovery phrase']")).toBeNull(), { timeout: 1_000 });
   expect(carried(bank)).toEqual(CANCELLED);
-  expect(carried(document.querySelector(".verify-blurred")!)).toEqual(CANCELLED);
+  expect(carried(document.querySelector(".verify-filled input")!)).toEqual(CANCELLED);
 
   // On the Name & save step, once the Verify pane is gone, nothing is cancelled any more.
   verifyWords(words);
@@ -531,9 +554,10 @@ function reachable(sheets: CSSStyleSheet[], element: Element, property: string, 
   return values.filter(Boolean);
 }
 
-test("the words of every step can be neither selected nor printed: each stylesheet's rules forbid it and no rule allows it", async () => {
+test("printed pages exclude all recovery words, and the backup and word bank cannot be selected", async () => {
   const phraseSheet = loadSheet("phrase-grid.css");
   const flowSheet = loadSheet("create-wallet.css");
+  const fieldSheet = loadSheet("phrase-fields.css");
   /**
    * Fails when a rule of either sheet that can apply in `medium` declares a value other than `safe`
    * for `property` on `element`, or on any element from it up to `upTo`: a later or more specific
@@ -542,7 +566,7 @@ test("the words of every step can be neither selected nor printed: each styleshe
    */
   const nothingElse = (element: Element, property: string, safe: string, medium: Medium, upTo = element) => {
     for (let node: Element | null = element; node; node = node === upTo ? null : node.parentElement)
-      expect(reachable([phraseSheet, flowSheet], node, property, medium).filter(value => value !== safe), `${property} on ${node.tagName} "${node.className}"`).toEqual([]);
+      expect(reachable([phraseSheet, flowSheet, fieldSheet], node, property, medium).filter(value => value !== safe), `${property} on ${node.tagName} "${node.className}"`).toEqual([]);
   };
   const unselectable = (element: Element) => { for (const property of ["user-select", "-webkit-user-select"]) nothingElse(element, property, "none", "screen"); };
   const unprinted = (element: Element, list: Element) => nothingElse(element, "visibility", "hidden", "print", list);
@@ -563,24 +587,21 @@ test("the words of every step can be neither selected nor printed: each styleshe
     expect(declared(phraseSheet, backup, "visibility", "print")).toContain("hidden");
     expect(declared(phraseSheet, card, "visibility", "print")).toContain("hidden");
 
-    // Verify, with one word placed: its grid holds words already filled and the placed one.
+    // The covered fields contain no generated words. Only one entered word is on the page.
     confirmBackup();
     const bank = await screen.findByRole("group", { name: "Word bank" });
     await vi.waitFor(() => expect(document.querySelector("[aria-label='Recovery phrase']")).toBeNull(), { timeout: 1_000 });
     fireEvent.click(within(bank).getByRole("button", { name: words[openSlots()[0] - 1] }));
-    const filled = [...document.querySelectorAll(".verify-filled .phrase-word")];
-    const placed = [...document.querySelectorAll(".verify-placed .phrase-word")];
-    expect(filled.length).toBeGreaterThan(0);
-    expect(placed).toHaveLength(1);
-    const verify = filled[0].closest("ol")!;
-    for (const word of [...filled, ...placed]) {
-      expect(declared(phraseSheet, word, "user-select")).toContain("none");
-      unselectable(word);
-      unprinted(word, verify);
+    const fields = document.querySelector(".phrase-fields")!;
+    const filled = fields.querySelectorAll<HTMLInputElement>(".verify-filled input");
+    expect(filled.length).toBe(21);
+    for (const field of filled) {
+      expect(field.value).toBe("");
+      expect(field.placeholder).toBe("••••");
     }
-    expect(declared(phraseSheet, verify, "visibility", "print")).toContain("hidden");
-    // This flow's own rules (create-wallet.css): the filled words, blurred, and the bank.
-    for (const word of filled) expect(declared(flowSheet, word, "user-select")).toContain("none");
+    expect(fields.querySelectorAll(".verify-placed input")).toHaveLength(1);
+    for (const field of fields.querySelectorAll("input")) unprinted(field, fields);
+    expect(declared(fieldSheet, fields, "visibility", "print")).toContain("hidden");
     expect(declared(flowSheet, bank, "user-select")).toContain("none");
     expect(declared(flowSheet, bank, "visibility", "print")).toContain("hidden");
     unselectable(bank);
@@ -590,7 +611,7 @@ test("the words of every step can be neither selected nor printed: each styleshe
       unselectable(chip);
       unprinted(chip, bank);
     }
-  } finally { phraseSheet.ownerNode?.remove(); flowSheet.ownerNode?.remove(); }
+  } finally { phraseSheet.ownerNode?.remove(); flowSheet.ownerNode?.remove(); fieldSheet.ownerNode?.remove(); }
 });
 
 test("if phrase preparation fails with KeyReleased, Backup shows a clear retry action instead of asking for a password", async () => {
@@ -616,7 +637,7 @@ test("if phrase preparation fails with KeyReleased, Backup shows a clear retry a
 // ---- each move from Backup to Verify draws a new challenge ------------------------------------------
 const activeBack = () => screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!;
 const bankWords = async () => [...(await screen.findByRole("group", { name: "Word bank" })).querySelectorAll(".word-chip")].map(chip => chip.textContent ?? "");
-const placedButtons = () => screen.queryAllByRole("button", { name: /Return it to the bank$/ });
+const placedFields = () => [...document.querySelectorAll<HTMLInputElement>(".verify-placed input")];
 
 test("Back to Backup and forward again draws new slots and decoys, with nothing placed", async () => {
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
@@ -626,7 +647,7 @@ test("Back to Backup and forward again draws new slots and decoys, with nothing 
   // A wrong word placed.
   const wrong = first.find(word => !words.includes(word))!;
   fireEvent.click(within(screen.getByRole("group", { name: "Word bank" })).getByRole("button", { name: wrong }));
-  expect(placedButtons()).toHaveLength(1);
+  expect(placedFields()).toHaveLength(1);
   expect(made.phrases).toHaveLength(2);
 
   fireEvent.click(activeBack());
@@ -637,7 +658,7 @@ test("Back to Backup and forward again draws new slots and decoys, with nothing 
   // The same phrase to verify, a new bank from another new phrase (dropped at once), and nothing placed.
   expect(second).not.toEqual(first);
   expect(second.filter(word => !words.includes(word))).toHaveLength(3);
-  expect(placedButtons()).toHaveLength(0);
+  expect(placedFields()).toHaveLength(0);
   await vi.waitFor(() => expect(made.discarded).toContain(made.next - 1));
   expect(openSlots()).toHaveLength(3);
   for (const slot of openSlots()) expect(second).toContain(words[slot - 1]);
@@ -659,7 +680,7 @@ test("Return to Backup from Name & save and forward again draws a new challenge 
   confirmBackup();
   const second = await bankWords();
   expect(second).not.toEqual(first);
-  expect(placedButtons()).toHaveLength(0);
+  expect(placedFields()).toHaveLength(0);
   expect(screen.queryByText("Checked")).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /Verify phrase/ }).disabled).toBe(true);
 });
@@ -676,7 +697,7 @@ test("Back from Name & save to Verify keeps the slots, the placed words and the 
   fireEvent.click(activeBack());
   await screen.findByRole("heading", { name: "Verify recovery phrase" });
   expect(await bankWords()).toEqual(bank);
-  expect(placedButtons().map(button => button.getAttribute("aria-label"))).toEqual(slots.map(slot => `Word ${slot}: ${words[slot - 1]}. Return it to the bank`));
+  expect(placedFields().map(field => field.value)).toEqual(slots.map(slot => words[slot - 1]));
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /Verify phrase/ }).disabled).toBe(false);
   expect(made.phrases).toHaveLength(2);
 });
@@ -699,6 +720,6 @@ test("a new challenge that cannot be made keeps Backup with the reason, and the 
   confirmBackup();
   const second = await bankWords();
   expect(second).not.toEqual(first);
-  expect(placedButtons()).toHaveLength(0);
+  expect(placedFields()).toHaveLength(0);
   expect(screen.queryByRole("alert")).toBeNull();
 });

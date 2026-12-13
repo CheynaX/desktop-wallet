@@ -1678,7 +1678,7 @@ test("a new profile lands directly on un-blurred Overview whose Import button op
   expect(screen.getByRole("button", { name: "Import wallet" })).toHaveProperty("disabled", false);
 
   fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
-  await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
+  await screen.findByLabelText("Word 1 of 24");
 });
 
 test("a profile without a wallet shows an un-blurred empty card on Overview with Create, Import, and Track", async () => {
@@ -1700,7 +1700,7 @@ test("a profile without a wallet shows an un-blurred empty card on Overview with
   // Import opens the import step.
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(within(screen.getByRole("region", { name: "You haven't added a wallet yet" })).getByRole("button", { name: "Import wallet" }));
-  await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
+  await screen.findByLabelText("Word 1 of 24");
 });
 
 test("a profile without a wallet can track an address from Overview and open its assets", async () => {

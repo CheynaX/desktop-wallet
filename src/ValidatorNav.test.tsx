@@ -196,7 +196,7 @@ test("wallet setup offers Back and Lock now without adding the import form to hi
   const startImport = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add wallet" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
-    await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
+    await screen.findByLabelText("Word 1 of 24");
   };
   await startImport();
   fireEvent.keyDown(window, { altKey: true, key: "ArrowLeft" });
@@ -205,7 +205,7 @@ test("wallet setup offers Back and Lock now without adding the import form to hi
   fireEvent.click(screen.getByRole("button", { name: "Lock now" }));
   await screen.findByRole("button", { name: "Unlock profile" });
   expect(screen.queryByRole("button", { name: "Back to previous page" })).toBeNull();
-  expect(screen.queryByLabelText(/^Recovery phrase/, { selector: "textarea" })).toBeNull();
+  expect(screen.queryByLabelText("Word 1 of 24")).toBeNull();
   expect(testVault.isUnlocked()).toBe(false);
 });
 
