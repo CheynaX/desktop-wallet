@@ -2179,6 +2179,37 @@ fn swap_post(
     }
 }
 
+/// The SDK parses the exact portal text and binds it to the held account and saved
+/// Testnet identity before asking. Only the native dialog can approve this request.
+#[tauri::command]
+async fn sign_validator_portal(
+    webview: tauri::Webview,
+    profile_id: String,
+    key: u64,
+    message: String,
+) -> Result<String, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tauri_plugin_iceroot::portal_sign_in(&webview, &profile_id, key, &message, |review| {
+            let response = rfd::MessageDialog::new()
+                .set_title("Sign in to the IceRoot Validator Portal?")
+                .set_description(review)
+                .set_parent(&webview.window())
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                    "Sign message".into(),
+                    "Cancel".into(),
+                ))
+                .show();
+            matches!(response, rfd::MessageDialogResult::Custom(label) if label == "Sign message")
+        })
+        .map_err(|error| match error.code() {
+            "Declined" => "Declined",
+            _ => "InvalidSignIn",
+        })
+    })
+    .await
+    .map_err(|_| "InvalidSignIn")?
+}
+
 #[tauri::command]
 async fn swap_relay(
     vault: tauri::State<'_, ProfileVault>,
@@ -5465,6 +5496,7 @@ pub fn run() {
             start_over,
             list_orphan_keystores,
             node_request,
+            sign_validator_portal,
             swap_relay,
             verify_swap_offer,
             swap_receipt,
@@ -9243,6 +9275,11 @@ mod tests {
     #[test]
     fn v0_2_5_profile_round_trips_and_preserves_earlier_backups() {
         check_profile_upgrade("0.2.5");
+    }
+
+    #[test]
+    fn v0_2_6_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+        check_profile_upgrade("0.2.6");
     }
 
     fn check_profile_upgrade(version: &str) {

@@ -240,3 +240,31 @@
   }
   .validator-profile:has(.validator-intro) .validator-connected strong { grid-column: 2; }
 }
+
+.validator-portal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--accent-soft);
+  padding: 14px;
+  border-radius: 12px;
+}
+.portal-sign-in { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; }
+.portal-sign-in p, .portal-sign-in .flow-actions { margin: 0; }
+.portal-sign-in textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-low);
+  color: inherit;
+  font: 13px/1.5 monospace;
+  padding: 10px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.portal-copy [role="status"] { margin-inline-start: 10px; }

@@ -60,6 +60,12 @@ Keep the original download names. Check that your installer is listed as `OK`. I
 
 ---
 
+## Validator portal sign-in
+
+In Desktop Wallet 0.2.7 or later, select a Testnet signing wallet and open **More → Validator profile → Portal sign-in**. At [validators.iceroot.com/login](https://validators.iceroot.com/login), choose **Sign in with Desktop Wallet**. Copy the wallet’s public key into that tab, then paste the portal’s five-minute message into the wallet.
+
+Review the exact message, address, site, match code and expiry. Approve only your own request and confirm in the native dialog. Paste the signature only in that same tab. Never enter recovery words on a website. This signs a portal login only. Desktop makes no portal requests, adds no network or clipboard permissions and stores no sign-in data.
+
 ## Features & Security Highlights
 
 - **Post-quantum cryptography (ML-DSA-65):** Every wallet key and transaction signature uses ML-DSA-65 via the vendored Rust plugin (`vendor/iceroot-sdk`). No classical signing code or WebAssembly SDK module is included in the build (`src/classicalGuard.test.ts`).

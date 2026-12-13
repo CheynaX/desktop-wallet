@@ -858,3 +858,81 @@ fn live_wallet_operations_are_confirmed_by_devnet() {
     w.ok("id_link_close", json!({ "link": link["link"] }));
     w.ok("wallet_lock", json!({}));
 }
+
+#[test]
+fn portal_sign_in_checks_the_exact_message_and_requires_a_fresh_confirmation() {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = wallet(
+        dir.path(),
+        "http://127.0.0.1:1/api",
+        None,
+        Some("17668"),
+        Some("355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454"),
+    );
+    let phrase = app.ok("wallet_phrase_new", json!({}));
+    app.ok("wallet_phrase_words", json!({ "phrase": phrase }));
+    let sealed = app.ok(
+        "wallet_seal_new",
+        json!({ "profile": PROFILE_ID, "phrase": phrase, "password": bytes(PASSWORD) }),
+    );
+    let opened = app.ok("wallet_unlock", json!({ "profile": PROFILE_ID, "keystore": sealed["keystore"], "password": bytes(PASSWORD), "index": 0, "address": sealed["address"] }));
+    let handle = opened["key"].as_u64().unwrap();
+    let public_key = opened["publicKey"].as_str().unwrap();
+    let address = opened["address"].as_str().unwrap();
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let date = |seconds| {
+        (now + time::Duration::seconds(seconds))
+            .format(&Rfc3339)
+            .unwrap()
+    };
+    let nonce = "0a".repeat(32);
+    let issued = date(0);
+    let expires = date(300);
+    let message = format!("IceRoot Validator Portal sign-in\nVersion: 2\nOrigin: https://validators.iceroot.com\nURI: https://validators.iceroot.com/login\nNetwork: testnet\nAlgorithm: ml-dsa-65\nPublic key: {public_key}\nAddress: {address}\nNonce: {nonce}\nIssued at: {issued}\nExpires at: {expires}\nIntent: Sign in to manage your validator proposal and contributions.\nNo transaction or transfer is authorized.");
+    let sign = |text: &str, confirm: &dyn Fn(&str) -> bool| {
+        tauri_plugin_iceroot::portal_sign_in(app.window.as_ref(), PROFILE_ID, handle, text, confirm)
+    };
+    for other in [
+        "Approve a transaction".to_owned(),
+        message.replace("validators.iceroot.com", "validators.iceroot.com.example"),
+        message.replace("/login", "/transfer"),
+        message.replace("testnet", "devnet"),
+        message.replace("Version: 2", "Version: 1"),
+        message.replace("ml-dsa-65", "ed25519"),
+        message.replace("Sign in", "Transfer"),
+        message.replace(&nonce, "01"),
+        message.replace(public_key, &"aa".repeat(1952)),
+        message.replace(address, "tice1other"),
+        message
+            .replace(&issued, &date(-301))
+            .replace(&expires, &date(-1)),
+        message.replace(&expires, &date(301)),
+        format!("{message}\n"),
+    ] {
+        assert!(sign(&other, &|_| panic!("invalid request reached confirmation")).is_err());
+    }
+    assert_eq!(sign(&message, &|_| false).unwrap_err().code(), "Declined");
+    let signature = sign(&message, &|review| {
+        for part in [
+            "https://validators.iceroot.com",
+            "proposal and contributions",
+            "No transaction",
+            address,
+            &expires,
+            &nonce[..12],
+        ] {
+            assert!(review.contains(part));
+        }
+        true
+    })
+    .unwrap();
+    assert_eq!(signature.len(), 6618);
+    assert!(signature.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(sign(&message, &|_| {
+        tauri_plugin_iceroot::lock_webview(app.window.as_ref());
+        true
+    })
+    .is_err());
+}
