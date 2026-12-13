@@ -109,6 +109,12 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
     burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
     identity: () => read(current => current.accountIdentity(wallet.address)),
+    resolveName: (name: string) => read(async () => {
+      if (!connected) throw new Error("Confirm the network before looking up names.");
+      const holder = await connected.reader.resolveName(name, connected.config.hrp);
+      requireIdentity();
+      return holder;
+    }),
     votingOptions: () => read(async current => {
       const [identity, rules, validators] = await Promise.all([
         current.accountIdentity(wallet.address), current.votingRules(), readVotingValidators(current),

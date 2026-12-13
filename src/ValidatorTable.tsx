@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Copy, ListFilter, Rows3, Rows4, Search } from "lucide-react";
 import { Amount } from "./amount";
 import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
+import { heartwoodOf } from "./heartwoodNetwork";
 import { InfoDialog } from "./InfoDialog";
 import type { VoteCandidate } from "./validatorReads";
 import type { VoteEntry } from "./shared/wallet-ops/pqOperations";
@@ -45,11 +46,12 @@ function sortValue({ name, info }: Row, key: SortKey) {
   }
 }
 
+// A constant number of slots keeps both arrows still as the window moves.
 function pages(page: number, count: number) {
-  const numbers = [1, page - 1, page, page + 1, count];
-  if (page === 1) numbers.splice(4, 0, 3);
-  if (page === count) numbers.splice(1, 0, count - 2);
-  return [...new Set(numbers)].filter(n => n >= 1 && n <= count);
+  if (count <= 7) return Array.from({ length: count }, (_, i) => i + 1);
+  if (page <= 4) return [1, 2, 3, 4, 5, null, count];
+  if (page >= count - 3) return [1, null, count - 4, count - 3, count - 2, count - 1, count];
+  return [1, null, page - 1, page, page + 1, null, count];
 }
 
 function PercentBar({ percent, title }: { percent: number; title: string }) {
@@ -78,30 +80,24 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
   const opener = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const card = useRef<HTMLElement>(null);
-  const [size, setSize] = useState(8);
-  // Leave space for the actual toolbar, page navigation and review action, including when they wrap.
+  const viewport = useRef<HTMLDivElement>(null);
+  // Size the scroll area only. A wrapped heading or banner must never change which ranks are on a page.
   useLayoutEffect(() => {
     const table = card.current;
     const content = table?.closest<HTMLElement>(".content");
     if (!table || !content || !window.ResizeObserver) return;
-    const header = table.querySelector("thead")!;
-    const footer = table.querySelector<HTMLElement>(".vt-footer")!;
-    const note = table.querySelector<HTMLElement>(".vt-guidance");
     const fit = () => {
-      const row = parseFloat(getComputedStyle(table).getPropertyValue("--vt-row-height"));
-      if (!row) return;
-      const room = content.getBoundingClientRect().bottom - content.scrollTop - header.getBoundingClientRect().bottom
-        - footer.offsetHeight - (note?.offsetHeight ?? 0) - 16;
-      setSize(Math.max(3, Math.min(24, Math.floor(room / row))));
+      const room = content.getBoundingClientRect().bottom - content.scrollTop - table.getBoundingClientRect().top;
+      table.style.setProperty("--vt-room", `${Math.floor(room)}px`);
     };
     const observer = new ResizeObserver(fit);
     observer.observe(content);
-    observer.observe(footer);
-    observer.observe(table.querySelector(".vt-tools")!);
-    if (note) observer.observe(note);
+    for (const element of content.querySelectorAll(".page-frame > *, .vt-page > *")) {
+      if (!element.contains(table)) observer.observe(element);
+    }
     fit();
     return () => observer.disconnect();
-  }, [compact]);
+  }, []);
   // The current relay supplies voters but no production counters. Do not imply missed slots.
   const production = directory.some(row => row.production.produced || row.production.missed || row.production.productivityBasisPoints !== undefined);
   const highest = directory.reduce((max, v) => v.voteWeight > max ? v.voteWeight : max, 0n);
@@ -134,8 +130,14 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       return (left === right ? 0 : left < right ? -1 : 1) * (sort.descending ? -1 : 1);
     });
   }, [rows, filter, needle, selected, onlySelected, sort, hideBalances]);
+  // The status reports activeValidators in force at the tip, including after a milestone change.
+  const seats = net && heartwoodOf(net)?.status.seats;
+  const size = seats || Math.max(rows.length, 1);
   const pageCount = Math.max(1, Math.ceil(filtered.length / size));
   const page = Math.min(requestedPage, pageCount);
+  useLayoutEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [page, size, sort, filter, onlySelected, needle]);
   const start = (page - 1) * size;
   const shown = filtered.slice(start, start + size);
   const pageSelected = shown.filter(row => selected.has(row.name)).length;
@@ -215,10 +217,10 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           </select>
         </label>
         <button type="button" className="vt-density" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
-          onClick={() => { setCompact(!compact); setPage(1); }}>{compact ? <Rows4 size={16} /> : <Rows3 size={16} />}</button>
+          onClick={() => setCompact(!compact)}>{compact ? <Rows4 size={16} /> : <Rows3 size={16} />}</button>
       </div>
     </div>
-    <div className="vt-scroll">
+    <div className="vt-scroll" ref={viewport}>
       <table aria-label={choice ? "Voting validators" : "Validator directory"}><thead><tr>
         {canSelect && <th scope="col" className="vt-check"><input type="checkbox" aria-label="Select validators on this page"
           ref={input => { if (input) input.indeterminate = !!pageSelected && !allSelected; }}
@@ -233,10 +235,13 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       <tbody>{shown.map(row => {
         const { name, address, info } = row;
         const picked = selected.has(name);
-        return <tr key={address + name} className={picked ? "vt-picked" : undefined}>
+        const boundary = !!seats && info?.rank === seats;
+        return <tr key={address + name} className={picked ? "vt-picked" : undefined}
+          data-seat-line={boundary && sort.key === "rank" ? sort.descending ? "above" : "below" : undefined}>
           {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${row.noAttestation ? " · No recent attestation" : ""}`} type="checkbox"
             checked={picked} disabled={full && !picked} onChange={() => toggle([row], picked)} /></td>}
-          <td className="vt-rank">{info?.rank ?? "—"}</td>
+          <td className="vt-rank">{info?.rank ?? "—"}{boundary &&
+            <small title="Rank at the network’s seat limit. Actual seats can differ.">Seat line</small>}</td>
           <th scope="row" className="vt-name"><button type="button" aria-label={`Details for ${safeText(name)}`} title={safeText(address)}
             onClick={event => { opener.current = event.currentTarget; setCopyMessage(""); setDetail(row); }}>
             <ValidatorBadge address={address} />
@@ -259,11 +264,11 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
     <div className="vt-footer">
       {choice?.warning}
       <nav aria-label="Validator pages">
-        <span>{filtered.length ? `${start + 1}–${start + shown.length}` : "0"} of {filtered.length}</span>
         <button type="button" aria-label="Previous page" disabled={page === 1} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button>
-        {pageNumbers.map((number, i) => <div key={number}>{number - pageNumbers[i - 1] > 1 && <span>…</span>}
-          <button type="button" aria-label={`Page ${number}`} aria-current={number === page ? "page" : undefined} onClick={() => setPage(number)}>{number}</button></div>)}
+        {pageNumbers.map((number, i) => number === null ? <span key={`gap-${i}`} aria-hidden="true">…</span> :
+          <button key={number} type="button" aria-label={`Page ${number}`} aria-current={number === page ? "page" : undefined} onClick={() => setPage(number)}>{number}</button>)}
         <button type="button" aria-label="Next page" disabled={page === pageCount} onClick={() => setPage(page + 1)}><ChevronRight size={16} /></button>
+        <span className="vt-range" aria-live="polite">{filtered.length ? `${start + 1}–${start + shown.length}` : "0"} of {filtered.length}</span>
       </nav>
       {actions && <div className="vt-actions">{actions}</div>}
     </div>

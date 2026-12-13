@@ -131,6 +131,7 @@ export async function finishProfileAndTrack(page: Page, address: string, passwor
   await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
   await page.getByRole("button", { name: /Track a wallet/ }).first().click();
   await page.getByRole("button", { name: /Continue/ }).click();
+  await expect(page.getByRole("heading", { name: "Name and address", level: 2 })).toBeFocused();
   await page.getByLabel("Wallet name").fill("Funded");
   await page.getByPlaceholder("Paste an address").fill(address);
   await page.getByRole("button", { name: /Continue/ }).click();

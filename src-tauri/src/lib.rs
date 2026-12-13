@@ -8685,6 +8685,11 @@ mod tests {
         check_profile_upgrade("0.2.2");
     }
 
+    #[test]
+    fn v0_2_3_profile_round_trips_and_preserves_earlier_backups() {
+        check_profile_upgrade("0.2.3");
+    }
+
     fn check_profile_upgrade(version: &str) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();

@@ -13,6 +13,7 @@ import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { VoteReview, type VoteContext } from "./VoteReview";
+import { RecipientAddress, type RecipientNames } from "./recipientNames";
 import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { operationMessage, safeText } from "./walletData";
@@ -48,6 +49,7 @@ type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
   children: ReactNode | ((onMax: FillMax, busy: boolean) => ReactNode);
   assetMax?: AssetMax;
+  recipientNames?: RecipientNames;
   /** The wallet's balance of the network's coin in base units, when the page read it: the review then states the balance after the fee and the debit. */
   balance?: bigint | null;
   /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
@@ -115,13 +117,14 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, assetMax, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, voteTable }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, assetMax, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
   const [checkingMax, setCheckingMax] = useState(false);
   const [checkingVote, setCheckingVote] = useState(false);
+  const [checkingNames, setCheckingNames] = useState(false);
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
   const [message, setMessage] = useState(lockedWarning);
   const [copied, setCopied] = useState("");
@@ -130,7 +133,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
-  const busy = view.busy || opening || checkingVote || checkingMax;
+  const busy = view.busy || opening || checkingVote || checkingMax || checkingNames;
   const flagged = !!voteTable?.flagged.length;
   // Keep quotes and unchecked balance changes on Details, away from the signing controls.
   const stage = checkingMax ? 0 : steps.findIndex(step => step.id === view.stage);
@@ -196,32 +199,59 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setLegacyPasswordNeeded(false);
       }
       if (signal.aborted) return;
-      if (form.kind === "asset-transfer" && assetMax && (fillMax || assetMax.quote)) {
+      let draftForm = form;
+      if (form.kind === "asset-transfer" && recipientNames && !fillMax) {
+        setCheckingNames(true);
+        const entries = await recipientNames.prepare(() => !signal.aborted);
+        if (signal.aborted) return;
+        if (!entries) {
+          if (assetMax?.quote) assetMax.update("refresh", "");
+          return;
+        }
+        operations.requireIdentity();
+        draftForm = { ...form, entries };
+        setCheckingNames(false);
+      }
+      if (draftForm.kind === "asset-transfer" && assetMax && (fillMax || assetMax.quote)) {
         setCheckingMax(true);
-        const notice = await prepareAssetMax(form, session, assetMax, fillMax, signal);
+        const notice = await prepareAssetMax(draftForm, session, assetMax, fillMax, signal);
         if (!signal.aborted) setMessage(notice);
       } else {
-        await (form.kind === "request" ? session.prepareRequest(form.key, form.make()) : session.prepareOperation(form));
+        await (draftForm.kind === "request" ? session.prepareRequest(draftForm.key, draftForm.make()) : session.prepareOperation(draftForm));
       }
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
     } finally {
       starting.current = false;
-      if (mounted.current) { setOpening(false); setCheckingVote(false); setCheckingMax(false); }
+      if (mounted.current) { setOpening(false); setCheckingVote(false); setCheckingMax(false); setCheckingNames(false); }
     }
   }
 
-  function confirm() {
-    if (flagged) return;
+  async function confirm() {
+    if (starting.current || busy || flagged || (!view.kept && recipientNames?.blocked)) return;
+    starting.current = true;
     setMessage("");
     try {
       operations.requireIdentity();
+      if (!view.kept && recipientNames) {
+        setCheckingNames(true);
+        const unchanged = await recipientNames.verify(() => !signal.aborted);
+        if (signal.aborted) return;
+        if (!unchanged) {
+          if (assetMax?.quote) assetMax.update("refresh", "");
+          return;
+        }
+        operations.requireIdentity();
+      }
       askNow("keep");
       if (view.kept) void session.resend();
       else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
       askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
+    } finally {
+      starting.current = false;
+      if (!signal.aborted) setCheckingNames(false);
     }
   }
 
@@ -248,10 +278,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
               else await session.editDetails();
               if (!signal.aborted) voteTable.remove();
             }} />
-        : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} />}
+        : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
+      {!view.kept && recipientNames?.warning}
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} ${doneWord(sentAmount.current.label)}. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
@@ -273,7 +304,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? "Checking registered names…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {(message || (view.error && !(flagged && view.kept))) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;
@@ -293,7 +324,7 @@ export function shownRow<Row extends { readonly label: string; readonly value: s
   return { ...row, value: `${units[1]} base ${units[1] === "1" ? "unit" : "units"}` };
 }
 
-function OperationReview({ review, balance }: { review: Review; balance: bigint | null }) {
+function OperationReview({ review, balance, recipients }: { review: Review; balance: bigint | null; recipients?: RecipientNames["reviewed"] }) {
   const transaction = review.kind === "transaction" ? review : null;
   const amount = transaction?.details.amount;
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
@@ -308,7 +339,13 @@ function OperationReview({ review, balance }: { review: Review; balance: bigint 
         <div><dt>Transaction id</dt><dd><code>{transaction.preview.id}</code></dd></div>
         <div><dt>From</dt><dd><code>{safeText(transaction.preview.sender)}</code></dd></div>
       </>}
-      {rows.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}
+      {rows.map((row, index) => {
+        // Asset transfers start with the asset id, then one row per preview output in order.
+        const recipient = recipients?.[index - 1];
+        const name = recipient?.address === row.value ? recipient.name : undefined;
+        return <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono
+          ? <RecipientAddress name={name} address={safeText(row.value)} /> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>;
+      })}
       {transaction && <>
         <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
         <div><dt>Fee</dt><dd>{transaction.shown.fee} {ticker}

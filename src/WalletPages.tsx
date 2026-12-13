@@ -15,7 +15,8 @@ import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { canOpenPages, openPublicPage } from "./openPage";
 import { activityRowsOf, incomingLockRows } from "./activityRows";
-import { typeLabel, type ActivityRow } from "./activityDetail";
+import { typeLabel, type ActivityLine, type ActivityRow } from "./activityDetail";
+import { activityAddress, useActivityNames } from "./activityNames";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { entriesNotShown } from "./shared/wallet-ops/copy";
@@ -248,7 +249,7 @@ export function WalletReceive(props: WalletPageProps) {
           <span>Address</span>
           {props.hideBalances ? <code className="receive-address">{hidden}</code> : <GroupedAddress address={wallet.ref.address} />}
         </div>
-        <CopyReceiveAddress key={wallet.ref.address} address={wallet.ref.address} />
+        <CopyAddress key={wallet.ref.address} address={wallet.ref.address} />
       </div>
     </div>
     <p className="receive-guidance"><ShieldCheck size={19} aria-hidden="true" />Ask the sender to use {networkName} for {nativeTicker(props.net)} and IceRoot native assets. Never share your recovery phrase.</p>
@@ -256,7 +257,7 @@ export function WalletReceive(props: WalletPageProps) {
 }
 
 /** Keep the result with the address, even if the wallet changes before the clipboard responds. */
-function CopyReceiveAddress({ address }: { address: string }) {
+function CopyAddress({ address, inline }: { address: string; inline?: boolean }) {
   const [message, setMessage] = useState("");
   async function copyAddress() {
     try {
@@ -267,6 +268,12 @@ function CopyReceiveAddress({ address }: { address: string }) {
     }
   }
   const Icon = message === "Address copied" ? Check : Copy;
+  if (inline) return <>
+    <button type="button" className="icon-button wt-copy" title="Copy address" aria-label={`Copy address ${address}`} onClick={copyAddress}>
+      <Icon size={14} aria-hidden="true" />
+    </button>
+    {message && <span role="status">{message}</span>}
+  </>;
   return <div className="receive-copy">
     <button type="button" className="button button-primary" onClick={copyAddress}><Icon size={17} aria-hidden="true" /> Copy address</button>
     <span role="status">{message}</span>
@@ -335,7 +342,7 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const registration = type === "VALIDATOR_REGISTER";
   const kind = safeText(typeLabel(type));
   let units: bigint | undefined;
-  let party: { text: string; address: string } | undefined;
+  let party: { prefix: string; text: string; address: string } | undefined;
   if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
   if (details.kind === "burn") units = BigInt(details.amount);
   // The recorded fee includes the registration surcharge.
@@ -347,8 +354,8 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
     if (direction !== "to-self") {
       const address = safeText(received ? record.sender : details.recipients[0]!.address);
       const more = received ? 0 : details.recipients.length - 1;
-      const text = `${received ? "from" : "to"} ${shortAddress(address)}${more ? ` and ${more} more` : ""}`;
-      party = { text, address };
+      const text = `${shortAddress(address)}${more ? ` and ${more} more` : ""}`;
+      party = { prefix: received ? "from" : "to", text, address };
     }
   }
   const time = parseTimestamp(row?.timestampMs ?? (block?.time ? Number(block.time.unix) * 1000 : undefined));
@@ -475,15 +482,50 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   const [showVote, setShowVote] = useState(false);
   const [sort, setSort] = useState<{ key: ActivitySort; desc: boolean }>({ key: "date", desc: true });
   const wallet = walletFor(props);
-  const data = (records ?? []).map(record => activityItem(record, address, words.get(record.id), props.net));
+  const data = (props.compact ? records?.slice(0, 5) : records)?.map(record => activityItem(record, address, words.get(record.id), props.net)) ?? [];
+  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const toggle = (id: string, open: boolean) => setExpanded(previous => {
+    const next = new Set(previous);
+    if (open) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+  const addresses: string[] = [];
+  const readLines = (row?: ActivityRow) => {
+    for (const line of row?.lines ?? []) if (line.address) addresses.push(line.address);
+  };
+  for (const { record, party } of data) {
+    if (party) addresses.push(party.address);
+    if (expanded.has(record.id)) {
+      addresses.push(record.sender);
+      if (record.details.kind === "transfer") {
+        for (const recipient of record.details.recipients) addresses.push(recipient.address);
+      } else readLines(words.get(record.id));
+    }
+  }
+  if (!props.compact && page === 1) for (const row of incoming) {
+    addresses.push(row.sender);
+    if (expanded.has(row.id)) readLines(row);
+  }
+  const names = useActivityNames(props.net, props.data, addresses, props.hideBalances);
+  const label = (value: string) => {
+    const name = names.get(value);
+    return name && <><strong className="wt-registered-name" aria-description="Current registered name">{name}</strong>{" "}</>;
+  };
+  const account = (id: string, value: string) => <>
+    {label(value)}<code>{safeText(value)}</code>{expanded.has(id) && activityAddress(props.net, value) && <CopyAddress key={value} address={value} inline />}
+  </>;
+  const detail = (id: string, line: ActivityLine) => line.address
+    ? <>{account(id, line.address)}{safeText(line.value.slice(line.address.length))}</>
+    : line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value);
   const filter = query.trim().toLowerCase();
-  const shown = props.compact ? data.slice(0, 5) : data.filter(item => {
+  const shown = props.compact ? data : data.filter(item => {
     if (direction !== "all" && item.direction !== direction) return false;
     if (status && (status === "confirmed") !== !!item.record.block) return false;
     if (!filter) return true;
     const { record, kind, party } = item;
-    return [kind, record.id, record.sender, record.memo, party?.text, item.state, item.status,
-      ...(record.details.kind === "transfer" ? record.details.recipients.map(entry => entry.address) : [])
+    return [kind, record.id, record.sender, names.get(record.sender), record.memo, party && `${party.prefix} ${party.text}`, item.state, item.status,
+      ...(record.details.kind === "transfer" ? record.details.recipients.flatMap(entry => [entry.address, names.get(entry.address)]) : [])
     ].some(value => value && value.toLowerCase().includes(filter));
   });
   const order = props.hideBalances && sort.key === "amount" ? { key: "date" as const, desc: true } : sort;
@@ -545,7 +587,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
             <span className="wt-state" data-state={state} aria-hidden="true">
               {state === "Not final" ? <span><span className="wt-confirmed">Confirmed</span><small>Not final</small></span> : state}
             </span>
-            <details className="tx-detail wt-entry-detail">
+            <details className="tx-detail wt-entry-detail" onToggle={event => toggle(record.id, event.currentTarget.open)}>
               <summary title={description}>
                 <span className="wt-kind">
                   <span className="wt-icon" data-tone={tone}><Icon aria-hidden="true" /></span>
@@ -556,7 +598,9 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {units !== undefined && <><span className="wt-sr"> · </span><strong className="tx-amount" data-flow={flow}>
                   {props.hideBalances ? hidden : transferredAmount(props.net, record, units)}
                 </strong></>}
-                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={party.address}>{party.text}</span></>}
+                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={party.address}>
+                  {party.prefix} {label(party.address)}<span>{party.text}</span>
+                </span></>}
                 <span className="wt-sr"> · </span><span className="wt-sr">{description}</span>
                 <ChevronRight size={16} className="wt-expand" aria-hidden="true" />
               </summary>
@@ -568,13 +612,13 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                   ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>
                   : <>
                     <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
-                    <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
+                    <div><dt>Sender</dt><dd>{account(record.id, record.sender)}</dd></div>
                     <div><dt>{registration ? "Registration and network fee" : "Fee"}</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
                   </>}
                 {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
                 {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}
-                {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
-                {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
+                {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{detail(record.id, line)}</dd></div>)}
+                {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt>{account(record.id, recipient.address)}</dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
                 {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
                 {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
               </dl>
@@ -584,18 +628,18 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
       {skipped > 0 && <p className="wt-message" role="status">{entriesNotShown(skipped)}</p>}
       {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <div className="wt-locks">
         <h3>Locks sent to you, not claimed yet</h3>
-        {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
-          <summary>{safeText(row.headline)} · Received · confirmed in block {row.height}</summary>
+        {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>
+          <summary>{safeText(row.headline)} · Received <span title={safeText(row.sender)}>from {label(row.sender)}{shortAddress(safeText(row.sender))}</span> · confirmed in block {row.height}</summary>
           <dl className="tx-facts">
             <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
-            <div><dt>Sender</dt><dd><code>{safeText(row.sender)}</code></dd></div>
+            <div><dt>Sender</dt><dd>{account(row.id, row.sender)}</dd></div>
             {row.memo && <div><dt>Memo</dt><dd>{safeText(row.memo)}</dd></div>}
-            {row.lines.map((line, index) => <div key={`lock-line-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
+            {row.lines.map((line, index) => <div key={`lock-line-${index}`}><dt>{safeText(line.label)}</dt><dd>{detail(row.id, line)}</dd></div>)}
           </dl>
         </details>)}
       </div>}
       {!props.compact && <footer className="wt-footer">
-        <PageControls page={page} hasNext={hasNext} onPage={setPage} history />
+        <PageControls page={page} hasNext={hasNext} onPage={next => { setExpanded(new Set()); setPage(next); }} history />
         {wallet && <button type="button" className="wt-outline" aria-expanded={showVote} onClick={() => setShowVote(!showVote)}>
           Current vote <ArrowRight size={16} />
         </button>}

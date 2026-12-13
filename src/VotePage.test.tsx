@@ -5,6 +5,9 @@ import { VotePage, voteGuidance } from "./VotePage";
 import { toPqError } from "./pqKeys";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { addressFor } from "./test/addresses";
+import { RECORDED } from "./test/heartwoodReplay";
+import { recordedNetwork } from "./test/replay";
+import { loadWalletData } from "./walletData";
 import { testOperationScreen, transactionId } from "./test/operationScreen";
 
 afterEach(cleanup);
@@ -196,14 +199,43 @@ test("voteGuidance names the number missing or in excess", () => {
   expect(voteGuidance(20, rules, "Each validator can receive at most 5% of your vote. Choose more validators.")).toBe("Each validator can receive at most 5% of your vote. Choose more validators.");
 });
 
-test("the voting table shows the current vote, edits it across pages and filters and restores it on cancel", async () => {
-  const { props, command } = testOperationScreen({});
+async function votingWallet() {
+  const { net } = await recordedNetwork({ overrides: {
+    "/network/status": { ...RECORDED.status, metadata: { ...RECORDED.status.metadata, seats: 8 } },
+  } });
+  const read = await loadWalletData(net, []);
   const validators = [...options.validators, ...Array.from({ length: 26 }, (_, index) => {
     const name = "pine" + String.fromCharCode(97 + index);
-    return { name, address: "address of " + name };
-  })];
-  props.operations.votingOptions.mockResolvedValue({ ...options, validators });
-  render(<VotePage {...props} canSign />);
+    return { name, address: addressFor(name) };
+  })].map((candidate, i) => ({ ...read.validators[0], ...candidate, rank: i + 1 }));
+  return { net, data: { ...read, validators }, selectedWalletId: "", onSelectWallet: () => {} };
+}
+
+test("view-only voting pages by current seats, keeps rank order on refresh and offers no editing", async () => {
+  const wallet = await votingWallet();
+  const { props } = testOperationScreen({});
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators: [...wallet.data.validators].reverse() });
+  const page = (height: bigint) => <VotePage {...props} canSign={false} wallet={wallet} height={height} />;
+  const { container, rerender } = render(page(1n));
+  await screen.findByRole("button", { name: "Details for alder" });
+  const rows = () => [...container.querySelectorAll("tbody .vt-rank")].map(cell => cell.firstChild?.textContent);
+  expect(rows()).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"]);
+  expect(screen.getByText("Seat line").closest("tr")?.getAttribute("data-seat-line")).toBe("below");
+  fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Compact rows" }));
+  await act(async () => rerender(page(2n)));
+  expect(props.operations.votingOptions).toHaveBeenCalledTimes(2);
+  expect(rows()).toEqual(["9", "10", "11", "12", "13", "14", "15", "16"]);
+  expect(screen.queryByText("Seat line")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+});
+
+test("the voting table shows the current vote, edits it across pages and filters and restores it on cancel", async () => {
+  const { props, command } = testOperationScreen({});
+  const wallet = await votingWallet();
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators: wallet.data.validators });
+  render(<VotePage {...props} canSign wallet={wallet} />);
   const alder = await screen.findByRole<HTMLInputElement>("checkbox", { name: /^alder/ });
   expect(alder.checked).toBe(true);
   fireEvent.click(alder);

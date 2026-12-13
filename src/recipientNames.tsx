@@ -1,0 +1,199 @@
+import { useEffect, useRef, useState } from "react";
+import type { TransferEntry } from "./pqSend";
+import type { AccountOperations } from "./walletOperations";
+import "./transfer-pages.css";
+
+type Resolve = AccountOperations["resolveName"];
+type Answer = { address: string; problem: string | null; unavailable?: boolean };
+type Addresses = ReadonlyMap<string, Answer>;
+type Recipient = Answer & { name: string };
+type Move = { name: string; previous: string; current: string };
+type NameReview = {
+  recipients: Recipient[];
+  moves: Move[];
+  acknowledged: boolean;
+  stale: boolean;
+  problem?: string;
+};
+
+function asName(text: string): string {
+  // Check ASCII before folding case. Unicode mappings must never turn an unrelated input into a recipient.
+  return /^[a-zA-Z]{1,20}$/.test(text) ? text.toLowerCase() : "";
+}
+
+async function lookup(names: string[], resolve: Resolve | undefined, active: () => boolean) {
+  const answers = new Map<string, Answer>();
+  // A transfer can have many recipients. Ask once per distinct name with bounded concurrency.
+  let next = 0;
+  let unavailable = false;
+  async function worker() {
+    while (active() && !unavailable && next < names.length) {
+      const name = names[next++];
+      try {
+        const holder = await resolve?.(name);
+        if (holder === null) answers.set(name, { address: "", problem: `No registered name found for ${name}.` });
+        else if (holder) answers.set(name, { address: holder, problem: null });
+        else throw new Error();
+      } catch {
+        // Stop queuing work on a failed connection. Other requests may already be in flight.
+        unavailable = true;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(names.length, 4) }, worker));
+  for (const name of names) {
+    if (!answers.has(name)) answers.set(name, { address: "", problem: `Could not check ${name}.`, unavailable: true });
+  }
+  return answers;
+}
+
+function movesBetween(previous: Recipient[], current: Recipient[]): Move[] {
+  const moves = new Map<string, Move>();
+  current.forEach(({ name, address }, index) => {
+    const before = previous[index];
+    if (name && address && before?.address && before.address !== address) {
+      moves.set(name, { name, previous: before.address, current: address });
+    }
+  });
+  return [...moves.values()];
+}
+
+type NameOptions = {
+  editing?: boolean;
+  history?: Map<string, string>;
+  allEntries?: readonly TransferEntry[];
+};
+
+export function useRecipientNames(entries: readonly TransferEntry[], resolve?: Resolve, check?: AccountOperations["addressCheck"], options: NameOptions = {}) {
+  const local = useRef(new Map<string, string>());
+  const { editing = true, allEntries = entries, history = local.current } = options;
+  const typed = entries.map(row => row.recipient.trim());
+  const labels = typed.map(asName);
+  const key = [...new Set(labels.filter(Boolean))].join(",");
+  const [saved, setSaved] = useState<{ resolve?: Resolve; answers: Addresses }>({ resolve, answers: new Map() });
+  const [review, setReview] = useState<NameReview | null>(null);
+
+  // A comparison can survive a mode or sender switch. It never provides an address for a payment.
+  useEffect(() => {
+    const retained = new Set(allEntries.map(row => asName(row.recipient.trim())));
+    for (const name of history.keys()) if (!retained.has(name)) history.delete(name);
+  }, [history, allEntries]);
+
+  // Keep only the names still present on this form and network. An edit invalidates the pending read.
+  useEffect(() => {
+    if (!editing) return;
+    const names = key ? key.split(",") : [];
+    const answers = new Map(saved.resolve === resolve ? saved.answers : []);
+    for (const name of answers.keys()) if (!names.includes(name)) answers.delete(name);
+    if (saved.resolve !== resolve || answers.size !== saved.answers.size) {
+      setSaved({ resolve, answers });
+      return;
+    }
+    const missing = names.filter(name => !answers.has(name));
+    if (!missing.length) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      const found = await lookup(missing, resolve, () => active);
+      if (!active) return;
+      for (const [name, answer] of found) {
+        if (answer.address && !history.has(name)) history.set(name, answer.address);
+      }
+      setSaved({ resolve, answers: new Map([...answers, ...found]) });
+    }, 300);
+    return () => { active = false; clearTimeout(timer); };
+  }, [key, resolve, saved, editing, history]);
+
+  function retry(name: string) {
+    const answers = new Map(saved.answers);
+    if (answers.get(name)?.unavailable) {
+      for (const [other, answer] of answers) if (answer.unavailable) answers.delete(other);
+    } else answers.delete(name);
+    setSaved({ resolve, answers });
+  }
+  function recipients(answers: Addresses): Recipient[] {
+    return typed.map((text, index) => {
+      const name = labels[index];
+      const answer = name ? answers.get(name) : { address: text, problem: null };
+      const address = answer?.address ?? "";
+      const problem = address ? check?.(address) : answer?.problem;
+      return { name, address, problem: problem ?? null };
+    });
+  }
+  const rows = recipients(saved.resolve === resolve ? saved.answers : new Map());
+  const payments = (to: Recipient[]) => entries.map(({ amount }, index) => ({ recipient: to[index].address, amount }));
+  const ready = rows.every(row => row.address && !row.problem);
+
+  async function fresh(active: () => boolean) {
+    const answers = await lookup(key.split(","), resolve, active);
+    if (!active()) return null;
+    setSaved({ resolve, answers });
+    return recipients(answers);
+  }
+
+  // Bind the new draft to the addresses at review. The labels are for display only.
+  async function prepare(active: () => boolean) {
+    const current = await fresh(active);
+    if (!current) return null;
+    // Keep comparisons even when a different lookup, a fee change or a draft error interrupts review.
+    const before = rows.map((row, index) => {
+      if (!row.name) return row;
+      const latest = current[index];
+      if (latest.address && !latest.problem && row.address !== latest.address) history.set(row.name, row.address);
+      return { ...row, address: history.get(row.name) ?? row.address };
+    });
+    if (current.some(row => !row.address || row.problem)) return null;
+    setReview({ recipients: current, moves: movesBetween(before, current), acknowledged: false, stale: false });
+    return payments(current);
+  }
+
+  const blocked = !review || review.stale || (!!review.moves.length && !review.acknowledged);
+  // This check can only veto the draft. It never supplies a replacement output to the signer.
+  async function verify(active: () => boolean) {
+    if (!review || blocked) return false;
+    const current = await fresh(active);
+    if (!current) return false;
+    // The review now shows these changes. Retain the previous comparison for names still unavailable.
+    for (const row of current) if (row.name && row.address && !row.problem) history.set(row.name, row.address);
+    if (current.every((row, index) => row.address && !row.problem && row.name === review.recipients[index]?.name
+      && row.address === review.recipients[index].address) && current.length === review.recipients.length) return true;
+    const problem = current.find(row => row.problem)?.problem;
+    const moves = movesBetween(review.recipients, current);
+    setReview({ ...review, moves, stale: true, problem: problem ?? undefined });
+    return false;
+  }
+
+  const warning = review && (review.stale || review.moves.length > 0) && <div className="recipient-change">
+    <div role="alert">
+      {review.problem}
+      {review.moves.map(move => <div key={move.name}>
+        <strong>{move.name} changed hands.</strong>
+        <div>Previous address <code>{move.previous}</code></div>
+        <div>New address <code>{move.current}</code></div>
+      </div>)}
+      {review.stale && <div>Nothing was signed. Choose Edit details and review the recipient again.</div>}
+    </div>
+    {!review.stale && <label><input type="checkbox" checked={review.acknowledged}
+      onChange={event => setReview({ ...review, acknowledged: event.target.checked })} />
+      I checked the new {review.moves.length === 1 ? "address" : "addresses"} and want to continue.</label>}
+  </div>;
+
+  return { rows, ready, retry, payments: payments(rows), named: !!key, prepare, verify, blocked, warning, reviewed: review?.recipients };
+}
+
+export type RecipientNames = ReturnType<typeof useRecipientNames>;
+
+export function RecipientAddress({ name, address }: { name?: string; address: string }) {
+  return name ? <span className="recipient-resolution" dir="ltr"><strong>{name}</strong> → <code>{address}</code></span>
+    : <code>{address}</code>;
+}
+
+export function RecipientHint({ row, id, number, retry }: {
+  row: Recipient; id: string; number?: number; retry: (name: string) => void;
+}) {
+  if (row.problem) return <p className="flow-error" role="alert" id={id}>
+    {number ? `Recipient ${number}: ` : ""}{row.problem}
+    {row.name && <> <button type="button" className="text-link" onClick={() => retry(row.name)}>Try again</button></>}
+  </p>;
+  if (!row.name) return null;
+  return <small role="status" id={id}>{row.address ? <RecipientAddress name={row.name} address={row.address} /> : "Checking registered name…"}</small>;
+}
