@@ -182,7 +182,14 @@ test("the picker finds validators by name or address, counts the choice and says
   expect(guidance.textContent).toBe("");
   expect(review.hasAttribute("aria-describedby")).toBe(false);
   expect(review.disabled).toBe(false);
-  fireEvent.change(screen.getByLabelText("Find a validator"), { target: { value: "zzz" } });
+  const list = screen.getByRole("region", { name: "Validator list" });
+  expect(list.tabIndex).toBe(0);
+  const search = within(list).getByRole("searchbox");
+  search.focus();
+  fireEvent.click(search);
+  expect(fireEvent.keyDown(search, { key: "Enter" })).toBe(false);
+  expect(screen.getByText("2 selected of 2 · 1 shown")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "zzz" } });
   expect(screen.getByText(/No validator matches/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear choice" }));
   expect(screen.getByText(/^0 selected of 2/)).toBeTruthy();

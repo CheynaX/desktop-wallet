@@ -170,3 +170,90 @@ test("a warning and the voting maximum keep the pager available in a short windo
   await page.getByRole("button", { name: "Page 1", exact: true }).click();
   await expect(page.locator("tbody input:checked")).toHaveCount(24);
 });
+
+test.describe("Scrolling the voting roster", () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1280, 720], [1366, 768], [1440, 900]]) {
+    test(`search and scrolling keep the draft unchanged at ${width}×${height}`, async ({ page, browserName }) => {
+      await page.setViewportSize({ width, height });
+      await openTable(page, true, 72);
+      await expectRanks(page, 1, 72);
+      const rows = page.locator(".vt-scroll");
+      const top = () => rows.evaluate(el => el.scrollTop);
+      const search = page.getByLabel("Find a validator");
+      const count = page.locator(".vt-selection strong");
+      const box = (await page.locator(".vt-search").boundingBox())!;
+
+      // Use real pointer coordinates, without scrolling a locator back into view.
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, 260);
+      await expect.poll(top).toBeGreaterThan(200);
+      await rows.hover();
+      const before = await top();
+      for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 4.5);
+      await expect.poll(top).toBeGreaterThan(before);
+
+      if (browserName === "chromium") {
+        const session = await page.context().newCDPSession(page);
+        const bounds = (await rows.boundingBox())!;
+        const x = bounds.x + bounds.width / 2;
+        const y = bounds.y + bounds.height - 20;
+        const start = await top();
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        for (const dy of [25, 50, 75, 100]) {
+          await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - dy }] });
+        }
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await session.detach();
+        await expect.poll(top).toBeGreaterThan(start);
+      }
+
+      await search.click();
+      for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+Tab");
+      await expect(rows).toBeFocused();
+      await page.keyboard.press("End");
+      await expect(rows.locator("tbody tr").last()).toBeInViewport({ ratio: 0.99 });
+      await page.keyboard.press("Home");
+      await expect.poll(top).toBe(0);
+      await page.keyboard.press("PageDown");
+      await expect.poll(top).toBeGreaterThan(100);
+
+      for (const offset of [2, 16, box.width / 2, box.width - 18, box.width - 2]) {
+        await page.mouse.click(box.x + offset, box.y + box.height / 2);
+        await expect(search).toBeFocused();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(count).toHaveText("0");
+        await page.keyboard.press("Tab");
+      }
+      await search.tap();
+      await search.fill("validatoraa");
+      await search.press("Enter");
+      await expect(rows.locator("tbody tr")).toHaveCount(1);
+      await rows.locator("tbody .vt-rank").click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(count).toHaveText("0");
+      await rows.locator("tbody input").check();
+      await search.clear();
+      await search.click();
+      await search.press("Enter");
+      await expect(count).toHaveText("1");
+      await expect(rows.locator("tbody input:checked")).toHaveCount(1);
+
+      await page.getByRole("checkbox", { name: "Select validators on this page" }).click();
+      await expect(count).toHaveText("25");
+      const review = page.getByRole("button", { name: "Review transaction" });
+      await expect(review).toBeEnabled();
+      const form = page.locator("form:has(.vt-card)");
+      await form.evaluate(el => el.addEventListener("submit", () => el.setAttribute("data-submitted", "true")));
+      await review.focus();
+      await page.keyboard.press("/");
+      await expect(search).toBeFocused();
+      await search.fill("validatorcb");
+      await search.press("Enter");
+      await expect(form).not.toHaveAttribute("data-submitted", "true");
+      await expect(search).toBeFocused();
+      await expect(count).toHaveText("25");
+      await expect(page.getByRole("button", { name: "Sign and send" })).toHaveCount(0);
+    });
+  }
+});
