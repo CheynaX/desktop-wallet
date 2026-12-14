@@ -22,7 +22,7 @@ function TradeFacts({ trade }: { trade: Trade }) {
       { label: "Network fee", value: `${exactAmount(BigInt(trade.fee), 18)} tROOT`, note: taking ? "Paid separately by you" : "Signing is free. The taker pays the fee." },
       { label: "Maker nonce", value: trade.makerNonce },
       ...(trade.takerNonce ? [{ label: "Your next nonce", value: trade.takerNonce }] : []),
-      { label: "Expiry block", value: String(trade.expiryHeight) },
+      { label: "Expiry block", value: String(trade.expiryHeight), note: "First block that excludes the offer" },
       { label: "Last possible fill block", value: String(trade.expiryHeight - 1) },
       { label: "Offer ID", value: trade.id, mono: true },
       ...(trade.transactionId ? [{ label: "Transaction ID", value: trade.transactionId, mono: true }] : []),

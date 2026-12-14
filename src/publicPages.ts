@@ -9,5 +9,5 @@ export const PUBLIC_PAGES = {
   privacy: "https://iceroot.com/privacy",
   validatorGuide: "https://docs.iceroot.com/network/validators/#register-and-run-a-validator",
   validatorSetup: "https://docs.iceroot.com/network/validators/#go-online",
-  validatorFirstBlock: "https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"
+  validatorFirstBlock: "https://docs.iceroot.com/validators/start/#6-start-one-forger"
 } as const;

@@ -147,7 +147,7 @@ export function metadataProblem(uri: string, hash: string): string | null {
   return null;
 }
 
-/** A new native asset whose authority is this account; the whole supply is credited at once. */
+/** A new native asset whose authority is this account; listed recipients receive their amounts at issuance and the creator receives the remainder plus any explicit self-allocation. */
 export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const name = form.name.trim();
   const symbol = form.symbol.trim();
@@ -172,7 +172,7 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
   const remainder = BigInt(supply) - given;
   const metadata = form.metadataUri.trim() === '' ? null : { uri: form.metadataUri.trim(), contentHash: form.metadataHash.trim().toLowerCase() };
   const spec = { name, symbol, decimals, supply, ...(metadata ? { metadata } : {}), ...(distribution.length ? { distribution } : {}) };
-  return build(platform, 'id_draft_asset_create', { spec: JSON.stringify(spec) }, memo, 'asset-create', (op, _preview, extras) => {
+  return build(platform, 'id_draft_asset_create', { spec: JSON.stringify(spec) }, memo, 'asset-create', (op, preview, extras) => {
     const shown = Array.isArray(op['distribution']) ? op['distribution'] as Operation[] : [];
     need(op['name'] === name && op['symbol'] === symbol && op['decimals'] === decimals && op['supply'] === supply);
     // The draft lists the distribution sorted by the recipients' address bytes, whatever order they were typed in:
@@ -185,12 +185,34 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
     need(metadata === null ? pointer === null : pointer !== null && pointer['uri'] === metadata.uri && pointer['contentHash'] === metadata.contentHash);
     const id = extras.createdAsset;
     need(typeof id === 'string' && isId(id));
+    const creatorAddress = lower(preview.sender);
+    const selfEntry = shown.find(entry => lower(String(entry['address'])) === creatorAddress);
+    const selfGiven = selfEntry ? BigInt(String(selfEntry['amount'])) : 0n;
+    const creatorTotal = remainder + selfGiven;
+    const remainderNote = shown.length === 0
+      ? `${amountNote(remainder)} · whole supply goes to this wallet`
+      : remainder === 0n
+        ? `${amountNote(remainder)} · entire supply assigned to listed recipients`
+        : amountNote(remainder);
     const rows: ReviewRow[] = [
       { label: 'Asset name', value: name }, { label: 'Symbol', value: symbol }, { label: 'Asset id (once created)', value: id!, mono: true },
       { label: 'Decimals', value: String(decimals) },
       { label: 'Whole supply', value: `${exactAmount(BigInt(supply), decimals)} ${symbol}`, note: amountNote(supply) },
-      { label: 'Remainder to this wallet', value: `${exactAmount(remainder, decimals)} ${symbol}`, note: amountNote(remainder) },
-      ...shown.map((entry, index) => ({ label: shown.length === 1 ? 'Given to' : `Given to (${index + 1})`, value: String(entry['address']), mono: true, note: `${exactAmount(BigInt(String(entry['amount'])), decimals)} ${symbol} · ${amountNote(String(entry['amount']))}` })),
+      { label: 'Remainder to this wallet', value: `${exactAmount(remainder, decimals)} ${symbol}`, note: remainderNote },
+      ...(selfGiven > 0n ? [{
+        label: 'Total to this wallet',
+        value: `${exactAmount(creatorTotal, decimals)} ${symbol}`,
+        note: `${amountNote(creatorTotal)} · ${exactAmount(remainder, decimals)} remainder + ${exactAmount(selfGiven, decimals)} explicit allocation`,
+      }] : []),
+      ...shown.map((entry, index) => {
+        const isSelf = lower(String(entry['address'])) === creatorAddress;
+        return {
+          label: shown.length === 1 ? 'Given to' : `Given to (${index + 1})`,
+          value: String(entry['address']),
+          mono: true,
+          note: `${exactAmount(BigInt(String(entry['amount'])), decimals)} ${symbol} · ${amountNote(String(entry['amount']))}${isSelf ? ' · this wallet' : ''}`,
+        };
+      }),
       { label: 'Document', value: metadata ? metadata.uri : 'None', ...(metadata ? { note: `Content hash ${metadata.contentHash}` } : {}) },
       { label: 'Authority', value: 'This account holds the asset authority', note: 'It can change the document and hand the authority on. It cannot mint more of the asset.' },
     ];
@@ -414,15 +436,24 @@ export function parseOfferSummary(text: string): OfferSummary {
   };
 }
 
+/** Largest expiry block accepted by the protocol (`u32`). */
+export const OFFER_EXPIRY_MAX = 0xffff_ffff;
+
 /**
- * Why an offer cannot be open until block `expiry` when the chain is at `tip`, or null. The expiry is the first
- * block that no longer includes the offer, and the earliest block a taker's transaction can be in is tip + 1, so an
- * expiry up to tip + 1 can never be taken.
+ * Why an offer cannot expire at block `expiry` when the chain is at `tip`, or null. The expiry is the first
+ * block that excludes the offer, and the earliest block a taker's transaction can be in is tip + 1, so an
+ * expiry up to tip + 1 can never be taken. Fails closed when the current block height is unavailable.
  */
 export function offerExpiryProblem(expiry: string, tip: bigint | undefined): string | null {
   const text = expiry.trim();
-  if (!/^\d+$/.test(text) || BigInt(text) < 1n) return 'Enter the block the offer stays open until.';
-  if (tip !== undefined && BigInt(text) <= tip + 1n) return `The offer must stay open past the next block. Enter block ${(tip + 2n).toString()} or later; the offer ends at the first block you enter.`;
+  if (!/^\d+$/.test(text) || BigInt(text) < 1n) return 'Enter the expiry block (the first block that excludes the offer).';
+  const value = BigInt(text);
+  if (value > BigInt(OFFER_EXPIRY_MAX)) return 'Enter an expiry block up to 4,294,967,295.';
+  if (tip === undefined) return 'The current block height is unavailable. Wait for the network to sync before preparing an offer.';
+  if (value <= tip + 1n) {
+    const next = tip + 1n;
+    return `The expiry block is the first block that excludes the offer. The next block is ${next.toString()}, so enter block ${(tip + 2n).toString()} or later.`;
+  }
   return null;
 }
 
@@ -443,7 +474,8 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
       title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
       rows: [{ label: 'Maker', value: offer.maker, mono: true },
         ...sideRows('You get', offer.give, names, ticker), ...sideRows('You pay', offer.want, names, ticker),
-        { label: 'Offer id', value: offer.id, mono: true }, { label: 'Offer open until block', value: String(offer.expiryHeight) },
+        { label: 'Offer id', value: offer.id, mono: true },
+        { label: 'Expiry block', value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
         { label: 'What it means', value: `Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ${ticker}.` }],
     };
   }, async (link, key) => {

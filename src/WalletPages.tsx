@@ -430,7 +430,7 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
  * A wallet's history, a page at a time, read again on each new block. Everything a record holds
  * comes from the node, so its text (memo, addresses) is shown through `safeText`.
  */
-export function WalletActivity(props: WalletPageProps & { compact?: boolean; embedded?: boolean }) {
+export function WalletActivity(props: WalletPageProps & { compact?: boolean; embedded?: boolean; onManageAsset?: (id: string) => void }) {
   const address = walletFor(props)?.ref.address;
   return <section className={props.compact ? "wt-history wt-compact panel" : "wt-history"}>
     <div className={props.compact ? "panel-head" : "wt-activity-heading"}>
@@ -441,7 +441,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean; emb
   </section>;
 }
 
-function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean; embedded?: boolean }) {
+function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean; embedded?: boolean; onManageAsset?: (id: string) => void }) {
   const { address } = props;
   const [page, setPage] = useState(1);
   const [loaded, setLoaded] = useState<{ page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
@@ -622,6 +622,9 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
                 {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
               </dl>
+              {props.onManageAsset && words.get(record.id)?.assetId && <div className="flow-actions">
+                <button type="button" className="button button-secondary" onClick={() => props.onManageAsset!(words.get(record.id)!.assetId!)}>Manage asset authority</button>
+              </div>}
             </details>
           </div>)}
       </div>}

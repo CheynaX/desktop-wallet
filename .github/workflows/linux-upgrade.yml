@@ -71,6 +71,9 @@ jobs:
           - os: ubuntu-24.04
             previous: '0.2.6'
             sha256: ed434ac37c387e12de1157e9e0eb1815150f23957a8994d90d51a1c96578b1bf
+          - os: ubuntu-24.04
+            previous: '0.2.7'
+            sha256: d2bfe4f7139502f6ef208338c77e6f2760ecd0b69a069b9d0a2dd829eb7d2a5a
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:

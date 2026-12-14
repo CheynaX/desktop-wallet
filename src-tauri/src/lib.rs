@@ -1769,7 +1769,9 @@ impl PublicPage {
             PublicPage::ValidatorSetup => {
                 Some("https://docs.iceroot.com/network/validators/#go-online")
             }
-            PublicPage::ValidatorFirstBlock => Some("https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
+            PublicPage::ValidatorFirstBlock => {
+                Some("https://docs.iceroot.com/validators/start/#6-start-one-forger")
+            }
         }
     }
 }
@@ -1796,9 +1798,59 @@ fn open_public_page(page: PublicPage) -> Result<(), String> {
 
 const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/iceroot-network/desktop-wallet/releases/latest";
+const RELEASE_API_ASSET_PREFIX: &str =
+    "https://api.github.com/repos/iceroot-network/desktop-wallet/releases/assets/";
+const RELEASE_TAG_URL_PREFIX: &str =
+    "https://github.com/iceroot-network/desktop-wallet/releases/tag/";
+const RELEASE_DOWNLOAD_URL_PREFIX: &str =
+    "https://github.com/iceroot-network/desktop-wallet/releases/download/";
 const LATEST_RELEASE_USER_AGENT: &str = "iceroot-desktop-wallet/0.1.1";
-const LATEST_RELEASE_TIMEOUT_SECONDS: u64 = 5;
+const LATEST_RELEASE_TIMEOUT_SECONDS: u64 = 10;
 const MAX_RELEASE_BODY_BYTES: usize = 262_144;
+const RELEASE_MANIFEST_NAME: &str = "release-manifest.json";
+const REQUIRED_VERIFICATION_FILES: [&str; 3] = ["SHA256SUMS", "SHA256SUMS.asc", "signing-key.asc"];
+const OPTIONAL_PQ_VERIFICATION_FILES: [&str; 2] =
+    ["SHA256SUMS.mldsa65.sig", "signing-key.mldsa65.pub"];
+
+#[derive(Default)]
+struct VerifiedReleaseState(Mutex<Option<VerifiedRelease>>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseAssetLink {
+    name: String,
+    url: String,
+    bytes: u64,
+    sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifiedRelease {
+    tag: String,
+    version: String,
+    commit: String,
+    platform: String,
+    release_url: String,
+    manifest_sha256: String,
+    signing_identity: Option<String>,
+    gpg_fingerprint: Option<String>,
+    installers: Vec<ReleaseAssetLink>,
+    manifest: ReleaseAssetLink,
+    verification: Vec<ReleaseAssetLink>,
+}
+
+#[derive(Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    size: u64,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    browser_download_url: String,
+}
 
 #[derive(Deserialize)]
 struct LatestRelease {
@@ -1807,6 +1859,36 @@ struct LatestRelease {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseManifestPlatform {
+    platform: String,
+    #[serde(default)]
+    signing_identity: Option<String>,
+    #[serde(default)]
+    gpg_fingerprint: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReleaseManifestFile {
+    name: String,
+    bytes: u64,
+    sha256: String,
+    platform: String,
+}
+
+#[derive(Deserialize)]
+struct ReleaseManifest {
+    format: u32,
+    product: String,
+    version: String,
+    commit: String,
+    platforms: Vec<ReleaseManifestPlatform>,
+    files: Vec<ReleaseManifestFile>,
 }
 
 fn is_valid_release_tag(tag: &str) -> bool {
@@ -1823,8 +1905,67 @@ fn is_valid_release_tag(tag: &str) -> bool {
         && parts.next().is_none()
 }
 
+fn is_hex_len(text: &str, len: usize, allow_upper: bool) -> bool {
+    text.len() == len
+        && text.bytes().all(|byte| {
+            byte.is_ascii_digit()
+                || (b'a'..=b'f').contains(&byte)
+                || (allow_upper && (b'A'..=b'F').contains(&byte))
+        })
+}
+
+fn is_safe_release_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn current_release_platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    }
+}
+
+fn parse_github_sha256_digest(digest: &str) -> Option<&str> {
+    let hex = digest.strip_prefix("sha256:")?;
+    is_hex_len(hex, 64, false).then_some(hex)
+}
+
+fn valid_release_asset_api_url(url: &str) -> bool {
+    url.strip_prefix(RELEASE_API_ASSET_PREFIX)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn allowed_release_redirect_url(location: &str) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(location)
+        .map_err(|_| "Could not verify the release manifest download location.".to_string())?;
+    let host = parsed.host_str().unwrap_or("");
+    let allowed_host = matches!(
+        host,
+        "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "github.com"
+            | "api.github.com"
+    );
+    if parsed.scheme() != "https"
+        || !allowed_host
+        || parsed.port().is_some_and(|port| port != 443)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Could not verify the release manifest download location.".to_string());
+    }
+    Ok(parsed.into())
+}
+
 /// The stable release tag in a GitHub `releases/latest` answer. An answer that does not parse, a
 /// draft or prerelease, or a tag that is not major.minor.patch is an error, never "no update".
+#[cfg(test)]
 fn parse_latest_release_tag(body: &[u8]) -> Result<String, String> {
     let release: LatestRelease = serde_json::from_slice(body)
         .map_err(|_| "Could not read the release answer.".to_string())?;
@@ -1835,6 +1976,268 @@ fn parse_latest_release_tag(body: &[u8]) -> Result<String, String> {
         .tag_name
         .filter(|tag| is_valid_release_tag(tag))
         .ok_or_else(|| "Could not read the release answer.".to_string())
+}
+
+fn parse_latest_release_manifest_url(body: &[u8]) -> Result<(String, String), String> {
+    let release: LatestRelease = serde_json::from_slice(body)
+        .map_err(|_| "Could not read the release answer.".to_string())?;
+    if release.draft || release.prerelease {
+        return Err("Could not read the release answer.".to_string());
+    }
+    let tag = release
+        .tag_name
+        .filter(|value| is_valid_release_tag(value))
+        .ok_or_else(|| "Could not read the release answer.".to_string())?;
+    let expected_download = format!("{RELEASE_DOWNLOAD_URL_PREFIX}{tag}/{RELEASE_MANIFEST_NAME}");
+    let mut found = release
+        .assets
+        .iter()
+        .filter(|asset| asset.name == RELEASE_MANIFEST_NAME);
+    let asset = found
+        .next()
+        .ok_or_else(|| "The latest release is missing release-manifest.json.".to_string())?;
+    if found.next().is_some()
+        || asset.size == 0
+        || asset.size > MAX_RELEASE_BODY_BYTES as u64
+        || asset.browser_download_url != expected_download
+        || !valid_release_asset_api_url(&asset.url)
+    {
+        return Err("The latest release manifest metadata is invalid.".to_string());
+    }
+    Ok((tag, asset.url.clone()))
+}
+
+/// Verifies a combined GitHub release answer and its `release-manifest.json` together, failing
+/// closed on stale version transitions, missing platform installers, missing verification files,
+/// or digest/size/URL mismatches.
+fn verify_release_record(
+    release_body: &[u8],
+    manifest_body: &[u8],
+    platform: &str,
+) -> Result<VerifiedRelease, String> {
+    if !matches!(platform, "linux" | "macos" | "windows") {
+        return Err("Unsupported desktop platform.".to_string());
+    }
+    let release: LatestRelease = serde_json::from_slice(release_body)
+        .map_err(|_| "Could not read the release answer.".to_string())?;
+    if release.draft || release.prerelease {
+        return Err("Could not read the release answer.".to_string());
+    }
+    let tag = release
+        .tag_name
+        .filter(|value| is_valid_release_tag(value))
+        .ok_or_else(|| "Could not read the release answer.".to_string())?;
+    let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+    let expected_download_prefix = format!("{RELEASE_DOWNLOAD_URL_PREFIX}{tag}/");
+
+    let mut by_name: HashMap<&str, &GitHubReleaseAsset> = HashMap::new();
+    for asset in &release.assets {
+        if !is_safe_release_asset_name(&asset.name) {
+            return Err("The release contains an unexpected asset name.".to_string());
+        }
+        if by_name.insert(asset.name.as_str(), asset).is_some() {
+            return Err("The release lists a duplicate asset name.".to_string());
+        }
+    }
+
+    let manifest_asset = by_name
+        .get(RELEASE_MANIFEST_NAME)
+        .copied()
+        .ok_or_else(|| "The latest release is missing release-manifest.json.".to_string())?;
+    let expected_manifest_url = format!("{expected_download_prefix}{RELEASE_MANIFEST_NAME}");
+    if manifest_asset.browser_download_url != expected_manifest_url
+        || manifest_asset.size != manifest_body.len() as u64
+    {
+        return Err("The release manifest asset does not match the release tag.".to_string());
+    }
+    let manifest_sha256 =
+        heartwood_primitives::hex::encode(&heartwood_primitives::hash::sha256(manifest_body));
+    if let Some(raw_digest) = manifest_asset.digest.as_deref() {
+        let Some(hex_digest) = parse_github_sha256_digest(raw_digest) else {
+            return Err("The release manifest digest is malformed.".to_string());
+        };
+        if hex_digest != manifest_sha256 {
+            return Err("The release manifest digest does not match.".to_string());
+        }
+    }
+
+    let manifest: ReleaseManifest = serde_json::from_slice(manifest_body)
+        .map_err(|_| "Could not parse release-manifest.json.".to_string())?;
+    if manifest.format != 1
+        || manifest.product != "IceRoot Wallet"
+        || manifest.version != version
+        || !is_hex_len(&manifest.commit, 40, false)
+    {
+        return Err("The release manifest does not match the latest release tag.".to_string());
+    }
+
+    let mut seen_platforms: HashSet<&str> = HashSet::new();
+    let mut active_identity: Option<String> = None;
+    let mut active_gpg: Option<String> = None;
+    for entry in &manifest.platforms {
+        if !matches!(entry.platform.as_str(), "linux" | "macos" | "windows")
+            || !seen_platforms.insert(entry.platform.as_str())
+        {
+            return Err("The release manifest platform list is invalid.".to_string());
+        }
+        if entry.platform == "linux" {
+            let Some(fpr) = entry.gpg_fingerprint.as_deref() else {
+                return Err(
+                    "The release manifest is missing the Linux signing fingerprint.".into(),
+                );
+            };
+            if !is_hex_len(fpr, 40, true) {
+                return Err("The Linux signing fingerprint in the manifest is invalid.".into());
+            }
+        } else if entry
+            .signing_identity
+            .as_deref()
+            .is_none_or(|identity| identity.trim().is_empty())
+        {
+            return Err("The release manifest is missing a platform signing identity.".into());
+        }
+        if entry.platform == platform {
+            active_identity = entry.signing_identity.clone();
+            active_gpg = entry.gpg_fingerprint.clone();
+        }
+    }
+    if seen_platforms.len() != 3 {
+        return Err("The release manifest does not list all three platforms.".to_string());
+    }
+
+    let mut seen_files: HashSet<&str> = HashSet::new();
+    let mut installers = Vec::new();
+    for file in &manifest.files {
+        if !is_safe_release_asset_name(&file.name)
+            || !seen_files.insert(file.name.as_str())
+            || file.bytes == 0
+            || !is_hex_len(&file.sha256, 64, false)
+            || !seen_platforms.contains(file.platform.as_str())
+        {
+            return Err("A release installer entry in the manifest is invalid.".to_string());
+        }
+        let asset = by_name
+            .get(file.name.as_str())
+            .copied()
+            .ok_or_else(|| "A release installer listed in the manifest is missing.".to_string())?;
+        let expected_url = format!("{expected_download_prefix}{}", file.name);
+        if asset.size != file.bytes || asset.browser_download_url != expected_url {
+            return Err("A release installer does not match the release manifest.".to_string());
+        }
+        if let Some(raw_digest) = asset.digest.as_deref() {
+            let Some(hex_digest) = parse_github_sha256_digest(raw_digest) else {
+                return Err("A release installer digest is malformed.".to_string());
+            };
+            if hex_digest != file.sha256 {
+                return Err("A release installer digest does not match the manifest.".to_string());
+            }
+        }
+        if file.platform == platform {
+            installers.push(ReleaseAssetLink {
+                name: file.name.clone(),
+                url: expected_url,
+                bytes: file.bytes,
+                sha256: Some(file.sha256.clone()),
+            });
+        }
+    }
+    if installers.is_empty() {
+        return Err("The release has no installer for this platform.".to_string());
+    }
+
+    let build_verification_link = |name: &str| -> Result<ReleaseAssetLink, String> {
+        let asset = by_name
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("The release is missing verification file {name}."))?;
+        let expected_url = format!("{expected_download_prefix}{name}");
+        if asset.size == 0 || asset.browser_download_url != expected_url {
+            return Err(format!(
+                "Verification file {name} does not match the release."
+            ));
+        }
+        let sha256 = match asset.digest.as_deref() {
+            Some(raw) => Some(
+                parse_github_sha256_digest(raw)
+                    .ok_or_else(|| format!("Verification file {name} has a malformed digest."))?
+                    .to_string(),
+            ),
+            None => None,
+        };
+        Ok(ReleaseAssetLink {
+            name: name.to_string(),
+            url: expected_url,
+            bytes: asset.size,
+            sha256,
+        })
+    };
+
+    let mut verification = Vec::new();
+    for name in REQUIRED_VERIFICATION_FILES {
+        verification.push(build_verification_link(name)?);
+    }
+    let has_pq_sig = by_name.contains_key(OPTIONAL_PQ_VERIFICATION_FILES[0]);
+    let has_pq_pub = by_name.contains_key(OPTIONAL_PQ_VERIFICATION_FILES[1]);
+    if has_pq_sig != has_pq_pub {
+        return Err("The release ML-DSA-65 verification files are incomplete.".to_string());
+    }
+    if has_pq_sig && has_pq_pub {
+        for name in OPTIONAL_PQ_VERIFICATION_FILES {
+            verification.push(build_verification_link(name)?);
+        }
+    }
+
+    Ok(VerifiedRelease {
+        tag: tag.clone(),
+        version,
+        commit: manifest.commit,
+        platform: platform.to_string(),
+        release_url: format!("{RELEASE_TAG_URL_PREFIX}{tag}"),
+        manifest_sha256: manifest_sha256.clone(),
+        signing_identity: active_identity,
+        gpg_fingerprint: active_gpg,
+        installers,
+        manifest: ReleaseAssetLink {
+            name: RELEASE_MANIFEST_NAME.to_string(),
+            url: expected_manifest_url,
+            bytes: manifest_asset.size,
+            sha256: Some(manifest_sha256),
+        },
+        verification,
+    })
+}
+
+fn release_asset_url(verified: Option<&VerifiedRelease>, name: &str) -> Result<String, String> {
+    let release = verified
+        .ok_or_else(|| "Check for updates before opening a release download.".to_string())?;
+    if name == "release" {
+        return Ok(release.release_url.clone());
+    }
+    if release.manifest.name == name {
+        return Ok(release.manifest.url.clone());
+    }
+    for asset in release.installers.iter().chain(release.verification.iter()) {
+        if asset.name == name {
+            return Ok(asset.url.clone());
+        }
+    }
+    Err("That file is not part of the verified release.".to_string())
+}
+
+#[tauri::command]
+fn open_release_asset(
+    state: tauri::State<'_, VerifiedReleaseState>,
+    name: String,
+) -> Result<(), String> {
+    let url = {
+        let guard = state
+            .0
+            .lock()
+            .map_err(|_| "The release check state could not be read.".to_string())?;
+        release_asset_url(guard.as_ref(), &name)?
+    };
+    opener::open_browser(&url)
+        .map_err(|_| "The release link could not be opened in your browser.".to_string())
 }
 
 /// Adds `chunk` to `body`, keeping at most `MAX_RELEASE_BODY_BYTES + 1` bytes so an answer over the
@@ -1850,6 +2253,7 @@ fn push_release_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
 
 /// The release tag of a whole `releases/latest` answer: any status other than 200 (a rate limit,
 /// a missing release, a server error) is an error, and so is a body the parse refuses.
+#[cfg(test)]
 fn release_tag_from_answer(status: u16, body: &[u8]) -> Result<String, String> {
     if status != 200 {
         return Err(format!("Could not check for updates: status {status}"));
@@ -1863,22 +2267,21 @@ fn proxy_unavailable() -> String {
 
 // Use only the preferred route, even when the system also suggests a direct fallback.
 #[cfg(target_os = "linux")]
-fn system_release_proxy() -> Result<Option<String>, String> {
+fn system_release_proxy_for(target_url: &str) -> Result<Option<String>, String> {
     use gio::prelude::ProxyResolverExt;
     let routes = gio::ProxyResolver::default()
-        .lookup(LATEST_RELEASE_URL, gio::Cancellable::NONE)
+        .lookup(target_url, gio::Cancellable::NONE)
         .map_err(|_| proxy_unavailable())?;
     let first = routes.first().ok_or_else(proxy_unavailable)?.as_str();
     Ok((first != "direct://").then(|| first.to_owned()))
 }
 
 #[cfg(target_os = "windows")]
-fn system_release_proxy() -> Result<Option<String>, String> {
+fn system_release_proxy_for(target_url: &str) -> Result<Option<String>, String> {
     use windows::Foundation::Uri;
     use windows::Networking::Connectivity::NetworkInformation;
     let unavailable = |_| proxy_unavailable();
-    let uri =
-        Uri::CreateUri(&windows::core::HSTRING::from(LATEST_RELEASE_URL)).map_err(unavailable)?;
+    let uri = Uri::CreateUri(&windows::core::HSTRING::from(target_url)).map_err(unavailable)?;
     let config = NetworkInformation::GetProxyConfigurationAsync(&uri)
         .and_then(|pending| pending.join())
         .map_err(unavailable)?;
@@ -1898,7 +2301,7 @@ fn system_release_proxy() -> Result<Option<String>, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn system_release_proxy() -> Result<Option<String>, String> {
+fn system_release_proxy_for(_target_url: &str) -> Result<Option<String>, String> {
     use system_configuration::core_foundation::number::CFNumber;
     use system_configuration::core_foundation::string::CFString;
     use system_configuration::dynamic_store::SCDynamicStoreBuilder;
@@ -1937,7 +2340,7 @@ fn system_release_proxy() -> Result<Option<String>, String> {
 }
 
 /// Prefer an explicit HTTPS or general proxy, then an HTTP proxy that can tunnel HTTPS.
-fn release_proxy() -> Result<Option<String>, String> {
+fn release_proxy_for(target_url: &str) -> Result<Option<String>, String> {
     let proxy = [
         "HTTPS_PROXY",
         "https_proxy",
@@ -1955,7 +2358,7 @@ fn release_proxy() -> Result<Option<String>, String> {
 
     match proxy {
         Some(value) => Ok(Some(value)),
-        None => system_release_proxy(),
+        None => system_release_proxy_for(target_url),
     }
 }
 
@@ -1993,35 +2396,7 @@ fn release_client_builder(
     Ok(builder)
 }
 
-/// Read-only check at startup and in Settings. A failed proxy connection ends the check.
-#[tauri::command]
-async fn check_latest_release() -> Result<String, String> {
-    tokio::time::timeout(Duration::from_secs(LATEST_RELEASE_TIMEOUT_SECONDS), async {
-        let proxy = tauri::async_runtime::spawn_blocking(release_proxy)
-            .await
-            .map_err(|_| proxy_unavailable())??;
-        let builder = release_client_builder(proxy.as_deref(), reqwest::NoProxy::from_env())?;
-        fetch_latest_release(builder).await
-    })
-    .await
-    .map_err(|_| "The release check timed out.".to_string())?
-}
-
-async fn fetch_latest_release(builder: reqwest::ClientBuilder) -> Result<String, String> {
-    let client = builder
-        .build()
-        .map_err(|error| format!("Could not set up the release check: {error}"))?;
-    let mut response = client
-        .get(LATEST_RELEASE_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", LATEST_RELEASE_USER_AGENT)
-        .send()
-        .await
-        .map_err(|error| format!("Could not check for updates: {error}"))?;
-    let status = response.status().as_u16();
-    if status != 200 {
-        return release_tag_from_answer(status, &[]);
-    }
+async fn read_capped_release_body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -2030,7 +2405,98 @@ async fn fetch_latest_release(builder: reqwest::ClientBuilder) -> Result<String,
     {
         push_release_chunk(&mut body, &chunk)?;
     }
-    release_tag_from_answer(status, &body)
+    Ok(body)
+}
+
+/// Read-only check at startup and in Settings. Verifies the release metadata against
+/// `release-manifest.json` from the same release. A failed proxy connection ends the check.
+#[tauri::command]
+async fn check_latest_release(
+    state: tauri::State<'_, VerifiedReleaseState>,
+) -> Result<VerifiedRelease, String> {
+    let outcome =
+        tokio::time::timeout(Duration::from_secs(LATEST_RELEASE_TIMEOUT_SECONDS), async {
+            let proxy =
+                tauri::async_runtime::spawn_blocking(|| release_proxy_for(LATEST_RELEASE_URL))
+                    .await
+                    .map_err(|_| proxy_unavailable())??;
+            let builder = release_client_builder(proxy.as_deref(), reqwest::NoProxy::from_env())?;
+            fetch_latest_release(builder).await
+        })
+        .await
+        .map_err(|_| "The release check timed out.".to_string())?;
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = outcome.as_ref().ok().cloned();
+    }
+    outcome
+}
+
+async fn fetch_latest_release(builder: reqwest::ClientBuilder) -> Result<VerifiedRelease, String> {
+    let client = builder
+        .build()
+        .map_err(|error| format!("Could not set up the release check: {error}"))?;
+    let response = client
+        .get(LATEST_RELEASE_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", LATEST_RELEASE_USER_AGENT)
+        .send()
+        .await
+        .map_err(|error| format!("Could not check for updates: {error}"))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("Could not check for updates: status {status}"));
+    }
+    let release_body = read_capped_release_body(response).await?;
+    let (_tag, manifest_api_url) = parse_latest_release_manifest_url(&release_body)?;
+
+    let manifest_response = client
+        .get(&manifest_api_url)
+        .header("Accept", "application/octet-stream")
+        .header("User-Agent", LATEST_RELEASE_USER_AGENT)
+        .send()
+        .await
+        .map_err(|error| format!("Could not fetch the release manifest: {error}"))?;
+    let manifest_status = manifest_response.status().as_u16();
+    let manifest_body = if manifest_status == 200 {
+        read_capped_release_body(manifest_response).await?
+    } else if matches!(manifest_status, 301 | 302 | 303 | 307 | 308) {
+        let location = manifest_response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                "Could not verify the release manifest download location.".to_string()
+            })?;
+        let redirect_url = allowed_release_redirect_url(location)?;
+        let redirect_lookup = redirect_url.clone();
+        let redirect_proxy =
+            tauri::async_runtime::spawn_blocking(move || release_proxy_for(&redirect_lookup))
+                .await
+                .map_err(|_| proxy_unavailable())??;
+        let redirect_client =
+            release_client_builder(redirect_proxy.as_deref(), reqwest::NoProxy::from_env())?
+                .build()
+                .map_err(|error| format!("Could not set up the release check: {error}"))?;
+        let redirected = redirect_client
+            .get(&redirect_url)
+            .header("User-Agent", LATEST_RELEASE_USER_AGENT)
+            .send()
+            .await
+            .map_err(|error| format!("Could not download the release manifest: {error}"))?;
+        let redirected_status = redirected.status().as_u16();
+        if redirected_status != 200 {
+            return Err(format!(
+                "Could not download the release manifest: status {redirected_status}"
+            ));
+        }
+        read_capped_release_body(redirected).await?
+    } else {
+        return Err(format!(
+            "Could not fetch the release manifest: status {manifest_status}"
+        ));
+    };
+
+    verify_release_record(&release_body, &manifest_body, current_release_platform())
 }
 
 /// The routes the picker may read from an address that is not saved yet, to show the holder the
@@ -5480,6 +5946,7 @@ pub fn run() {
         .manage(PersistenceLock(shared_persistence_lock()))
         .manage(ProfileVault(shared_vault_session()))
         .manage(Mutex::new(SystemLock::default()))
+        .manage(VerifiedReleaseState::default())
         .setup(|app| {
             watch_system_lock(app.handle());
             Ok(())
@@ -5501,6 +5968,7 @@ pub fn run() {
             verify_swap_offer,
             swap_receipt,
             open_public_page,
+            open_release_asset,
             check_latest_release,
             load_profile_index,
             save_app_theme,
@@ -7744,7 +8212,10 @@ mod tests {
                 PublicPage::ValidatorSetup,
                 "https://docs.iceroot.com/network/validators/#go-online",
             ),
-            (PublicPage::ValidatorFirstBlock, "https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
+            (
+                PublicPage::ValidatorFirstBlock,
+                "https://docs.iceroot.com/validators/start/#6-start-one-forger",
+            ),
         ] {
             open_page_with(page, |got| {
                 opened.push(got.to_string());
@@ -8002,6 +8473,202 @@ mod tests {
         for status in [403, 404, 429, 500, 502, 503, 204, 301] {
             assert!(release_tag_from_answer(status, valid).is_err());
         }
+    }
+
+    fn simulated_release_pair(
+        tag: &str,
+        manifest_version: &str,
+        drop_asset: Option<&str>,
+        corrupt_installer_digest: bool,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let deb_name = format!("IceRoot.Wallet_{manifest_version}_amd64.deb");
+        let dmg_name = format!("IceRoot.Wallet_{manifest_version}_universal.dmg");
+        let exe_name = format!("IceRoot.Wallet_{manifest_version}_x64-setup.exe");
+        let deb_sha = "11".repeat(32);
+        let dmg_sha = "22".repeat(32);
+        let exe_sha = "33".repeat(32);
+        let manifest_json = json!({
+            "format": 1,
+            "product": "IceRoot Wallet",
+            "version": manifest_version,
+            "commit": "ab".repeat(20),
+            "platforms": [
+                { "platform": "linux", "signingIdentity": null, "gpgFingerprint": "53D39696212AC109D478F9E1F97F54EADC7EA44B" },
+                { "platform": "macos", "signingIdentity": "Developer ID Application: Test", "gpgFingerprint": null },
+                { "platform": "windows", "signingIdentity": "CN=Mono Labs R&D LLC", "gpgFingerprint": null }
+            ],
+            "files": [
+                { "name": deb_name, "bytes": 1200, "sha256": deb_sha, "platform": "linux" },
+                { "name": dmg_name, "bytes": 2400, "sha256": dmg_sha, "platform": "macos" },
+                { "name": exe_name, "bytes": 1800, "sha256": exe_sha, "platform": "windows" }
+            ]
+        });
+        let manifest_body = serde_json::to_vec(&manifest_json).unwrap();
+        let manifest_sha =
+            heartwood_primitives::hex::encode(&heartwood_primitives::hash::sha256(&manifest_body));
+        let download = |name: &str| format!("{RELEASE_DOWNLOAD_URL_PREFIX}{tag}/{name}");
+        let mut assets = vec![
+            json!({
+                "name": deb_name,
+                "size": 1200,
+                "digest": format!("sha256:{}", if corrupt_installer_digest { "ff".repeat(32) } else { deb_sha }),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}101"),
+                "browser_download_url": download(&deb_name),
+            }),
+            json!({
+                "name": dmg_name,
+                "size": 2400,
+                "digest": format!("sha256:{dmg_sha}"),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}102"),
+                "browser_download_url": download(&dmg_name),
+            }),
+            json!({
+                "name": exe_name,
+                "size": 1800,
+                "digest": format!("sha256:{exe_sha}"),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}103"),
+                "browser_download_url": download(&exe_name),
+            }),
+            json!({
+                "name": RELEASE_MANIFEST_NAME,
+                "size": manifest_body.len(),
+                "digest": format!("sha256:{manifest_sha}"),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}104"),
+                "browser_download_url": download(RELEASE_MANIFEST_NAME),
+            }),
+            json!({
+                "name": "SHA256SUMS",
+                "size": 256,
+                "digest": format!("sha256:{}", "44".repeat(32)),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}105"),
+                "browser_download_url": download("SHA256SUMS"),
+            }),
+            json!({
+                "name": "SHA256SUMS.asc",
+                "size": 228,
+                "digest": format!("sha256:{}", "55".repeat(32)),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}106"),
+                "browser_download_url": download("SHA256SUMS.asc"),
+            }),
+            json!({
+                "name": "signing-key.asc",
+                "size": 421,
+                "digest": format!("sha256:{}", "66".repeat(32)),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}107"),
+                "browser_download_url": download("signing-key.asc"),
+            }),
+            json!({
+                "name": "SHA256SUMS.mldsa65.sig",
+                "size": 3309,
+                "digest": format!("sha256:{}", "77".repeat(32)),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}108"),
+                "browser_download_url": download("SHA256SUMS.mldsa65.sig"),
+            }),
+            json!({
+                "name": "signing-key.mldsa65.pub",
+                "size": 2726,
+                "digest": format!("sha256:{}", "88".repeat(32)),
+                "url": format!("{RELEASE_API_ASSET_PREFIX}109"),
+                "browser_download_url": download("signing-key.mldsa65.pub"),
+            }),
+        ];
+        if let Some(omit) = drop_asset {
+            assets.retain(|entry| entry["name"].as_str() != Some(omit));
+        }
+        let release_body = serde_json::to_vec(&json!({
+            "tag_name": tag,
+            "draft": false,
+            "prerelease": false,
+            "assets": assets,
+        }))
+        .unwrap();
+        (release_body, manifest_body)
+    }
+
+    #[test]
+    fn verified_release_transition_0_1_8_to_0_1_9_drives_installers_and_verification_from_one_manifest(
+    ) {
+        let (release_body, manifest_body) = simulated_release_pair("v0.1.9", "0.1.9", None, false);
+        let linux = verify_release_record(&release_body, &manifest_body, "linux").unwrap();
+        assert_eq!(linux.tag, "v0.1.9");
+        assert_eq!(linux.version, "0.1.9");
+        assert_eq!(
+            linux.release_url,
+            "https://github.com/iceroot-network/desktop-wallet/releases/tag/v0.1.9"
+        );
+        assert_eq!(linux.installers.len(), 1);
+        assert_eq!(linux.installers[0].name, "IceRoot.Wallet_0.1.9_amd64.deb");
+        assert_eq!(
+            linux.installers[0].url,
+            "https://github.com/iceroot-network/desktop-wallet/releases/download/v0.1.9/IceRoot.Wallet_0.1.9_amd64.deb"
+        );
+        assert_eq!(linux.verification.len(), 5);
+        assert_eq!(
+            release_asset_url(Some(&linux), "IceRoot.Wallet_0.1.9_amd64.deb").unwrap(),
+            linux.installers[0].url
+        );
+        assert_eq!(
+            release_asset_url(Some(&linux), "SHA256SUMS.asc").unwrap(),
+            "https://github.com/iceroot-network/desktop-wallet/releases/download/v0.1.9/SHA256SUMS.asc"
+        );
+        assert_eq!(
+            release_asset_url(Some(&linux), "release").unwrap(),
+            linux.release_url
+        );
+        assert!(release_asset_url(Some(&linux), "https://example.com/evil").is_err());
+        assert!(release_asset_url(None, "SHA256SUMS").is_err());
+
+        let macos = verify_release_record(&release_body, &manifest_body, "macos").unwrap();
+        assert_eq!(
+            macos.installers[0].name,
+            "IceRoot.Wallet_0.1.9_universal.dmg"
+        );
+        let windows = verify_release_record(&release_body, &manifest_body, "windows").unwrap();
+        assert_eq!(
+            windows.installers[0].name,
+            "IceRoot.Wallet_0.1.9_x64-setup.exe"
+        );
+    }
+
+    #[test]
+    fn stale_or_incomplete_0_1_8_to_0_1_9_transitions_fail_closed() {
+        // Stale 0.1.8 manifest published under v0.1.9 tag must fail.
+        let (stale_rel, stale_man) = simulated_release_pair("v0.1.9", "0.1.8", None, false);
+        assert!(verify_release_record(&stale_rel, &stale_man, "linux").is_err());
+
+        // Missing manifest, missing installer, missing GPG signature, or half-published ML-DSA-65 files must fail.
+        for omit in [
+            "release-manifest.json",
+            "IceRoot.Wallet_0.1.9_amd64.deb",
+            "SHA256SUMS",
+            "SHA256SUMS.asc",
+            "signing-key.asc",
+            "SHA256SUMS.mldsa65.sig",
+        ] {
+            let (rel, man) = simulated_release_pair("v0.1.9", "0.1.9", Some(omit), false);
+            assert!(
+                verify_release_record(&rel, &man, "linux").is_err(),
+                "expected refusal when {omit} is omitted"
+            );
+        }
+
+        // Installer digest mismatch against release-manifest.json must fail.
+        let (bad_rel, bad_man) = simulated_release_pair("v0.1.9", "0.1.9", None, true);
+        assert!(verify_release_record(&bad_rel, &bad_man, "linux").is_err());
+
+        // Redirects are restricted to GitHub HTTPS asset hosts only.
+        assert!(allowed_release_redirect_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2"
+        )
+        .is_ok());
+        assert!(
+            allowed_release_redirect_url("http://release-assets.githubusercontent.com/x").is_err()
+        );
+        assert!(allowed_release_redirect_url("https://example.org/release-manifest.json").is_err());
+        assert!(allowed_release_redirect_url(
+            "https://release-assets.githubusercontent.com:8443/x"
+        )
+        .is_err());
     }
 
     #[test]
@@ -9280,6 +9947,11 @@ mod tests {
     #[test]
     fn v0_2_6_profile_round_trips_and_preserves_swap_receipt_and_backups() {
         check_profile_upgrade("0.2.6");
+    }
+
+    #[test]
+    fn v0_2_7_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+        check_profile_upgrade("0.2.7");
     }
 
     fn check_profile_upgrade(version: &str) {

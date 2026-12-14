@@ -12,7 +12,7 @@ import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRel
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
-import { localTimeMs, toLocalInput } from "./localTime";
+import { resolveLocalTime, scheduleTimeMs, toLocalInput, toUtcInput, type TimeInputZone } from "./localTime";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import "./lock-swap.css";
 
@@ -172,41 +172,75 @@ function OpenTime({ id, release, ...props }: DataProps & { id: string; release: 
 }
 
 
+type TimeLockRow = { readonly recipient: string; readonly amount: string; readonly when: string; readonly offsetMinutes?: number };
+
 function TimeLockFlow(props: DataProps) {
   const { assets, error } = useHeldAssets(props);
   const { release, error: releaseError } = useRelease(props.operations);
   const [assetId, setAssetId] = useState(ROOT_ASSET_ID);
-  const [rows, setRows] = useState([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);
+  const [zone, setZone] = useState<TimeInputZone>("local");
+  const [rows, setRows] = useState<TimeLockRow[]>([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);
   const [memo, setMemo] = useState("");
   const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
-  const slotOf = (when: string): number => {
+  const switchZone = (next: TimeInputZone) => {
+    if (next === zone) return;
+    setRows(before => before.map(row => {
+      try {
+        const ms = scheduleTimeMs(row.when, zone, row.offsetMinutes);
+        return { ...row, when: next === "utc" ? toUtcInput(ms) : toLocalInput(ms), offsetMinutes: undefined };
+      } catch {
+        return { ...row, offsetMinutes: undefined };
+      }
+    }));
+    setZone(next);
+  };
+  const slotOf = (row: TimeLockRow): number => {
     if (!release) throw new Error("The network clock has not been read yet. Try again in a moment.");
-    const ms = localTimeMs(when);
+    const ms = scheduleTimeMs(row.when, zone, row.offsetMinutes);
     if (ms <= Date.now()) throw new Error("Choose a date and time in the future.");
     return slotAt(ms / 1000, release);
   };
-  const change = (index: number, next: Partial<(typeof rows)[number]>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
-  return <RequestFlow {...props} title="Lock until a time" form={{ assetId, rows, memo }} ready={!!release && rows.every(row => row.recipient.trim() !== "" && row.amount.trim() !== "" && row.when !== "")}
-    make={() => timeLockTransferRequest(props.operations.platform, asset, rows.map(row => ({ recipient: row.recipient, amount: row.amount, unlockSlot: slotOf(row.when) })), memo, release ?? undefined, props.operations.addressCheck)}>
+  const rowReady = (row: TimeLockRow) => {
+    if (row.recipient.trim() === "" || row.amount.trim() === "" || row.when === "") return false;
+    try { scheduleTimeMs(row.when, zone, row.offsetMinutes); return true; } catch { return false; }
+  };
+  const change = (index: number, next: Partial<TimeLockRow>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
+  return <RequestFlow {...props} title="Lock until a time" form={{ assetId, zone, rows, memo }} ready={!!release && rows.every(rowReady)}
+    make={() => timeLockTransferRequest(props.operations.platform, asset, rows.map(row => ({ recipient: row.recipient, amount: row.amount, unlockSlot: slotOf(row) })), memo, release ?? undefined, props.operations.addressCheck)}>
     <Note>The network holds each payment until the recipient claims it. Funds leave your balance when you send the transaction. <strong>You can’t take them back.</strong> You pay the fee in {props.operations.ticker}.</Note>
     {(error || releaseError) && <Loading error={error || releaseError} />}
     <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
-    <Note>Pick a time a few minutes ahead, after the current round ends. If it’s too soon, you’ll see the earliest time you can use.</Note>
+    <div className="flow-actions lock-source" role="group" aria-label="Time input zone">
+      <button type="button" className="button button-secondary" aria-pressed={zone === "local"} onClick={() => switchZone("local")}>Local time</button>
+      <button type="button" className="button button-secondary" aria-pressed={zone === "utc"} onClick={() => switchZone("utc")}>UTC</button>
+    </div>
+    <Note>Pick a time a few minutes ahead, after the current round ends. {zone === "utc" ? "Enter dates and times directly in UTC." : "For a repeated daylight-saving hour, choose the UTC offset or switch to UTC."} If it’s too soon, you’ll see the earliest time you can use.</Note>
     {rows.map((row, index) => {
       const suffix = rows.length > 1 ? ` ${index + 1}` : "";
+      const localResolution = zone === "local" && row.when !== "" ? resolveLocalTime(row.when) : null;
       let opens = "";
-      try { opens = release ? `Opens ${unlockText(slotOf(row.when), release)}` : ""; } catch { opens = ""; }
+      try { opens = release ? `Opens ${unlockText(slotOf(row), release)}` : ""; } catch { opens = ""; }
       return <fieldset className="operation-recipient" key={index}>
         <legend>{copy.recipient(suffix)}</legend>
         <Field label={copy.recipientAddress(suffix)} value={row.recipient} onChange={recipient => change(index, { recipient })} mono />
         <Field label={copy.recipientAmountLabel(safe(asset.symbol), suffix)} value={row.amount} onChange={amount => change(index, { amount })} maxLength={60} inputMode="decimal" placeholder="0.00" />
-        <label className="field"><span>{`Opens at${suffix}`}</span><input type="datetime-local" value={row.when} onChange={event => change(index, { when: event.target.value })} /></label>
+        <label className="field"><span>{zone === "utc" ? `Opens at (UTC)${suffix}` : `Opens at${suffix}`}</span><input type="datetime-local" value={row.when} onChange={event => change(index, { when: event.target.value, offsetMinutes: undefined })} /></label>
+        {localResolution?.kind === "skipped" && <p className="flow-error" role="alert">{localResolution.error}</p>}
+        {localResolution?.kind === "repeated" && <>
+          <label className="field"><span>{`UTC offset for repeated time${suffix}`}</span>
+            <select value={row.offsetMinutes === undefined ? "" : String(row.offsetMinutes)} onChange={event => change(index, { offsetMinutes: event.target.value === "" ? undefined : Number(event.target.value) })}>
+              <option value="">Choose which occurrence</option>
+              {localResolution.options.map(option => <option key={option.offsetMinutes} value={String(option.offsetMinutes)}>{option.offsetLabel} ({option.utcLabel})</option>)}
+            </select>
+          </label>
+          {row.offsetMinutes === undefined && <p className="flow-error" role="alert">{localResolution.error}</p>}
+        </>}
         {opens && <small>{opens} (the network counts time in blocks of {release?.blockTime} seconds).</small>}
         {rows.length > 1 && <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}>{copy.removeRecipient(suffix)}</button>}
       </fieldset>;
     })}
-    {rows.length < 16 && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "", when: before[before.length - 1]!.when }])}>{copy.addRecipient}</button>}
+    {rows.length < 16 && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "", when: before[before.length - 1]!.when, offsetMinutes: before[before.length - 1]!.offsetMinutes }])}>{copy.addRecipient}</button>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }
