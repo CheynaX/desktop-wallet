@@ -3,7 +3,7 @@
 // the list works without it.
 
 import { describeTransaction, type ActivityRow } from "./activityDetail";
-import { ask, readAccountLocks, readLock, readRelease, type AssetRelease } from "./chainReads";
+import { ask, readAccountLocksFrom, readLock, readRelease, type AssetRelease } from "./chainReads";
 import type { Network } from "./chainTypes";
 import { paidBlockHeights, readPayoutSources } from "./blockPayout";
 import { heartwoodOf } from "./heartwoodNetwork";
@@ -44,19 +44,28 @@ export async function incomingLockRows(net: Network, address: string, limit = 10
 /** `incomingLockRows` on a reader. */
 export async function incomingLockRowsFrom(reader: HeartwoodReader, address: string, limit = 10, ticker: string = "ROOT"): Promise<readonly ActivityRow[]> {
   const release: Pick<AssetRelease, "epochUnix" | "blockTime"> | undefined = await readRelease(reader).catch(() => undefined);
-  const locks = (await readAccountLocks(reader, address, { role: "recipient" })).filter(lock => lock.sender !== address);
+  const first = await readAccountLocksFrom(reader, address, { role: "recipient" });
+  if (!first.locks.length) return [];
   const seen = new Set<string>();
   const rows: ActivityRow[] = [];
-  // The node lists the locks in the order they were opened: the newest are last.
-  for (const lock of locks.reverse()) {
-    if (rows.length >= limit) break;
-    const created = (await readLock(reader, lock.id)).createdBy;
-    if (created === null || seen.has(created)) continue;
-    seen.add(created);
-    const answer = await ask(reader, "indexer", "/search/transactions", { transaction_identifier: { hash: created }, limit: 1 });
-    const item = Array.isArray(answer["transactions"]) ? answer["transactions"][0] : undefined;
-    const row = item === undefined ? null : describeTransaction(item, address, release, ticker);
-    if (row) rows.push(row);
+  // Locks are listed oldest first. Read from the tail, walking back only if we still need distinct openings.
+  for (let end = first.total; end > 0 && rows.length < limit;) {
+    const from = Math.max(0, end - first.locks.length);
+    const page = from === 0 ? first : await readAccountLocksFrom(reader, address, { role: "recipient" }, from);
+    if (!page.locks.length) break;
+    // Earlier windows can overlap a newer one, including when we reuse the first read.
+    for (const lock of page.locks.slice(0, end - from).reverse()) {
+      if (rows.length >= limit) break;
+      if (lock.sender === address) continue;
+      const created = (await readLock(reader, lock.id)).createdBy;
+      if (created === null || seen.has(created)) continue;
+      seen.add(created);
+      const answer = await ask(reader, "indexer", "/search/transactions", { transaction_identifier: { hash: created }, limit: 1 });
+      const item = Array.isArray(answer["transactions"]) ? answer["transactions"][0] : undefined;
+      const row = item === undefined ? null : describeTransaction(item, address, release, ticker);
+      if (row) rows.push(row);
+    }
+    end = from;
   }
   return rows;
 }

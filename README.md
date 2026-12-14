@@ -8,7 +8,7 @@ All key generation, **ML-DSA-65** signing, and **XChaCha20-Poly1305 / Argon2id**
 
 [Downloads](https://iceroot.com/downloads) · [Verify Download](https://iceroot.com/verify-download) · [Wallet Guide](https://docs.iceroot.com/wallets/desktop/) · [Compare Wallets](https://docs.iceroot.com/getting-started/choose-wallet/) · [Support](https://iceroot.com/support) · [Telegram](https://t.me/monolabs_org)
 
-> **Network status:** Heartwood Core runs the live public IceRoot Devnet (`https://api-devnet.iceroot.com`). The current GPG-signed node release is [`v0.1.0-testnet.3`](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.1.0-testnet.3); the Public Testnet bootstrap nodes (`https://api-testnet.iceroot.com`) are live at height 1 ahead of Public Testnet block production on **Friday, 11 December 2026 at 18:00 UTC**. The wallet connects to Testnet, Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
+> **Network status:** The public Testnet is live. [Check the current block height](https://scan.iceroot.com/heartwood?net=testnet) or download the latest Heartwood Core release, [`v0.2.0-testnet.1`](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.2.0-testnet.1). The wallet connects to Testnet, Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
 
 ---
 
@@ -83,7 +83,7 @@ Review the exact message, address, site, match code and expiry. Approve only you
   - Strict CSP (`script-src 'self'`, no `eval`, no WebAssembly compilation) and restrictive `Permissions-Policy` header denying unused browser/device capabilities.
   - No Tauri HTTP or opener plugins; node API calls leave strictly through the Rust `node_request` command (no proxy, no redirects, bounded 8 MiB responses, restricted to saved profile endpoints or read-only network probes).
   - **Swap network permission** allows native, authenticated HTTPS POST to `https://swap.iceroot.com` on exactly three paths. `/v1/wallet/request` retrieves an encrypted request, `/v1/wallet/claim` checks cancellation and `/v1/wallet/response` sends the encrypted reply. No redirects, cookies, proxy, WebView access to the site, clipboard read permission or automatic link handling. The service can see connection metadata, timing and sizes. Link secrets stay local. Only an approved address, offer or receipt, or a refusal, goes back to the original tab.
-  - At startup, the desktop wallet checks GitHub for a newer release, using your proxy if you set one and sending no account data.
+  - At startup, the desktop wallet checks GitHub for a newer release without sending account data. It uses the proxy set by `HTTPS_PROXY`, `ALL_PROXY` or `HTTP_PROXY`, or your system proxy settings. If the proxy fails, the wallet skips the check without trying a direct connection.
   - Security-critical build inputs, capabilities, manifests, lockfiles, and CI workflows are pinned and verified in `src/nativeGuard.v4.test.ts` against `src/native-pins.json`.
 
 See [docs/protocol.md](docs/protocol.md) for the IceRoot protocol reference and [iceroot.com/roadmap](https://iceroot.com/roadmap) for upcoming milestones.

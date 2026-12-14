@@ -348,9 +348,9 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         <p className="flow-note"><button type="button" className="text-link" onClick={() => void openGuide("validator-setup", PUBLIC_PAGES.validatorSetup)}>Open the validator setup guide</button></p>
         <h4>Start the forger and sign the first block</h4>
         <p className="flow-note">On a slot-based network, use <code>--never-signed</code> only if this validator has never signed a block on this chain, including a block that did not reach the chain. Keep one active forger per validator. Use the normal start with an existing signing record. If a record was lost or you moved hosts, stay stopped and follow the recovery procedure in the guide; never repeat <code>--never-signed</code> to recover a record.</p>
-        <p className="flow-note">On current Core releases (v0.1.0-testnet.5 and later, including v0.2.0-testnet.1), install and start the user service once the relay is synced (add your passphrase file option as shown in the guide).</p>
+        <p className="flow-note">On current Core releases (v0.1.0-testnet.5 and later, including v0.2.0-testnet.1), install and start the user service once the relay is synced. Replace the placeholder with the absolute path to your private passphrase file as shown in the guide.</p>
         <pre>{steps.firstService}</pre>
-        <p className="flow-note">After your validator signs its first block, verify the written signing record, then reinstall the service without <code>--never-signed</code> and restart normally while keeping the existing record intact.</p>
+        <p className="flow-note">After your validator signs its first block, verify the written signing record, then reinstall the service without <code>--never-signed</code> and restart normally with the existing record. Keep the same <code>--passphrase-file</code> path on this reinstall.</p>
         <pre>{steps.afterFirstBlock}</pre>
         <p className="flow-note">On Core testnet.4 or earlier, keep the service stopped and run this command on the forger host using the same data directory as the service. After the first block writes the signing record, stop the foreground forger and start the service normally.</p>
         <pre>{steps.firstRun}</pre>
