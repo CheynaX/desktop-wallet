@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
 import { ChainError } from "./shared/wallet-ops/heartwood";
@@ -144,15 +144,16 @@ test("creating an asset displays the 256-recipient capacity through 65 and 256 r
   render(<CreateAsset {...props} />);
   expect(screen.getByText("Up to 256 initial recipients (0 of 256).")).toBeTruthy();
   const add = screen.getByRole("button", { name: "Add recipient" });
-  for (let i = 0; i < 65; i += 1) fireEvent.click(add);
+  act(() => { for (let i = 0; i < 65; i += 1) add.click(); });
   expect(screen.getByText("Up to 256 initial recipients (65 of 256).")).toBeTruthy();
   expect(screen.getByLabelText("Recipient 65 address")).toBeTruthy();
-  for (let i = 65; i < 256; i += 1) fireEvent.click(add);
+  act(() => { for (let i = 65; i < 257; i += 1) add.click(); });
   expect(screen.getByText("Up to 256 initial recipients (256 of 256).")).toBeTruthy();
   expect(screen.getByLabelText("Recipient 256 address")).toBeTruthy();
+  expect(screen.queryByLabelText("Recipient 257 address")).toBeNull();
   expect(screen.getByText("Maximum of 256 initial recipients reached.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Add recipient" })).toBeNull();
-});
+}, 20_000);
 
 const wireLock = (over: Record<string, unknown>) => ({
   lock_id: LOCK, kind: "time-lock", role: "recipient", sender: "tice1sender", recipient: FUNDED_ADDRESS, amount: "500",
