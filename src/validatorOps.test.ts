@@ -143,3 +143,12 @@ test("a display label is not a network id: the commands then keep the placeholde
   const files = { folder: "/h/k", consensusFile: "/h/k/a-consensus.key", nodeFile: "/h/k/a-node.key", consensusKeyId: "a", nodeKeyId: "b" };
   expect(nextSteps(files, "iceroot1abc", "Testnet").forger.join("\n")).toContain("--network <network>");
 });
+
+test("the forger service keeps its passphrase file after the first block and drops the first-start flag", () => {
+  const files = { folder: "/f", consensusFile: "/f/a-consensus.key", nodeFile: "/f/a-node.key", consensusKeyId: "a", nodeKeyId: "b" };
+  const steps = nextSteps(files, "iceroot1abc", "testnet");
+  const file = "--passphrase-file <absolute-path-to-owner-only-file>";
+  expect(steps.firstService).toContain(`heartwood service install --role forger --never-signed iceroot1abc --network testnet ${file}`);
+  expect(steps.afterFirstBlock).toContain(`heartwood service install --role forger --network testnet ${file}`);
+  expect(steps.afterFirstBlock).not.toContain("--never-signed");
+});
