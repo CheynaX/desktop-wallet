@@ -81,17 +81,21 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
   const search = useRef<HTMLInputElement>(null);
   const card = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
   // Size the scroll area only. A wrapped heading or banner must never change which ranks are on a page.
   useLayoutEffect(() => {
     const table = card.current;
     const content = table?.closest<HTMLElement>(".content");
-    if (!table || !content || !window.ResizeObserver) return;
+    const tools = toolbar.current;
+    if (!table || !content || !tools || !window.ResizeObserver) return;
     const fit = () => {
       const room = content.getBoundingClientRect().bottom - content.scrollTop - table.getBoundingClientRect().top;
+      table.style.setProperty("--vt-tools-height", `${tools.getBoundingClientRect().height}px`);
       table.style.setProperty("--vt-room", `${Math.floor(room)}px`);
     };
     const observer = new ResizeObserver(fit);
     observer.observe(content);
+    observer.observe(tools);
     for (const element of content.querySelectorAll(".page-frame > *, .vt-page > *")) {
       if (!element.contains(table)) observer.observe(element);
     }
@@ -194,33 +198,33 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
 
   return <section ref={card} className={`vt-card${compact ? " vt-compact" : ""}`}>
     <h2 className="vt-sr">{choice ? "Voting validators" : "Validator directory"}</h2>
-    <div className="vt-tools">
-      <div className="vt-tabs">
-        {tab("All validators", "all", rows.length)}
-        {choice ? tab("Selected", "all", selected.size, true) : <>
-          {tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
-          {tab("Standby", "standby", rows.filter(row => row.info?.status === "standby").length)}
-        </>}
+    <div className="vt-scroll" ref={viewport} role="region" aria-label="Validator list" tabIndex={0}>
+      <div className="vt-tools" ref={toolbar}>
+        <div className="vt-tabs">
+          {tab("All validators", "all", rows.length)}
+          {choice ? tab("Selected", "all", selected.size, true) : <>
+            {tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
+            {tab("Standby", "standby", rows.filter(row => row.info?.status === "standby").length)}
+          </>}
+        </div>
+        <div className="vt-search-tools">
+          <label className="vt-search"><Search size={16} aria-hidden="true" />
+            <input type="search" ref={search} aria-label="Find a validator" autoComplete="off" spellCheck={false}
+              placeholder="Search name or address" value={query}
+              onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+              onChange={event => { setQuery(event.target.value); setPage(1); }} />
+            {!query && <kbd>/</kbd>}
+          </label>
+          <label className="vt-filter"><ListFilter size={16} aria-hidden="true" />
+            <select aria-label="Filter validators by status" value={filter} onChange={event => chooseFilter(event.target.value as Filter, onlySelected)}>
+              <option value="all">Filters</option>
+              {Object.entries(STATUS_WORDS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+            </select>
+          </label>
+          <button type="button" className="vt-density" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
+            onClick={() => setCompact(!compact)}>{compact ? <Rows4 size={16} /> : <Rows3 size={16} />}</button>
+        </div>
       </div>
-      <div className="vt-search-tools">
-        <label className="vt-search"><Search size={16} aria-hidden="true" />
-          <input type="search" ref={search} aria-label="Find a validator" autoComplete="off" spellCheck={false}
-            placeholder="Search name or address" value={query}
-            onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
-            onChange={event => { setQuery(event.target.value); setPage(1); }} />
-          {!query && <kbd>/</kbd>}
-        </label>
-        <label className="vt-filter"><ListFilter size={16} aria-hidden="true" />
-          <select aria-label="Filter validators by status" value={filter} onChange={event => chooseFilter(event.target.value as Filter, onlySelected)}>
-            <option value="all">Filters</option>
-            {Object.entries(STATUS_WORDS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
-          </select>
-        </label>
-        <button type="button" className="vt-density" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
-          onClick={() => setCompact(!compact)}>{compact ? <Rows4 size={16} /> : <Rows3 size={16} />}</button>
-      </div>
-    </div>
-    <div className="vt-scroll" ref={viewport}>
       <table aria-label={choice ? "Voting validators" : "Validator directory"}><thead><tr>
         {canSelect && <th scope="col" className="vt-check"><input type="checkbox" aria-label="Select validators on this page"
           ref={input => { if (input) input.indeterminate = !!pageSelected && !allSelected; }}
@@ -230,7 +234,6 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         {heading("weight", net ? `Vote weight (${nativeTicker(net)})` : "Vote weight")}
         {production ? heading("blocks", "Blocks") : heading("voters", "Voters")}
         {production ? heading("production", "Production") : heading("relative", "Vs. highest")}
-        <th scope="col" className="vt-view"><span className="vt-sr">Details</span></th>
       </tr></thead>
       <tbody>{shown.map(row => {
         const { name, address, info } = row;
@@ -255,7 +258,6 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
             ? Amount.format(info.voteWeight, net.token.decimals, { grouping: true, maxFraction: 2 }) : "—"}</td>
           <td className="vt-blocks">{(production ? info?.production.produced : info?.voters)?.toLocaleString("en-US") ?? "—"}</td>
           <td className="vt-production">{!info ? "—" : production ? <Production info={info} /> : relative(info)}</td>
-          <td className="vt-view" />
         </tr>;
       })}</tbody></table>
       {!shown.length && <p className="vt-empty" role="status">{needle ? `No validator matches “${safeText(query.trim())}”.` :

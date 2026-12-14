@@ -31,7 +31,14 @@
 .vt-card button:focus-visible { outline-offset: -1px; }
 .vt-card .vt-sr { position: absolute; height: 1px; width: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
 .vt-tools, .vt-footer { flex: none; padding-inline: var(--vt-pad); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 14px; }
-.vt-tools { min-height: clamp(56px, 7.6vh, 68px); }
+/* Scroll natively from the search tools as well as the rows. Keep both header layers above the checkboxes. */
+.vt-tools {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface);
+  min-height: clamp(56px, 7.6vh, 68px);
+}
 .vt-tabs, .vt-search-tools, .vt-actions { display: flex; align-items: center; gap: 10px; }
 .vt-tabs { align-self: stretch; gap: clamp(12px, 1.8vw, 26px); color: var(--muted); font-weight: 600; }
 .vt-tabs button { min-height: 48px; align-self: stretch; display: flex; align-items: center; gap: 8px; }
@@ -61,17 +68,16 @@
 
 .vt-scroll {
   flex: 1;
-  min-height: 102px;
+  min-height: calc(var(--vt-tools-height, 68px) + 102px);
   contain: size;
   overflow: auto;
-  scroll-padding-top: 42px;
-  overscroll-behavior: contain;
+  border-radius: var(--radius) var(--radius) 0 0;
+  scroll-padding-top: calc(var(--vt-tools-height, 68px) + 42px);
   scrollbar-gutter: stable;
   isolation: isolate;
 }
 .vt-card table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
-.vt-card tr { position: relative; }
-.vt-card thead { position: sticky; top: 0; z-index: 2; background: var(--surface-high); color: var(--muted); font-size: 13px; }
+.vt-card thead { position: sticky; top: var(--vt-tools-height, 68px); z-index: 2; background: var(--surface-high); color: var(--muted); font-size: 13px; }
 .vt-card th, .vt-card td { padding: 0 7px; border-bottom: 1px solid var(--line); font-weight: 500; overflow-wrap: anywhere; }
 .vt-card thead th { height: 39px; border-top: 1px solid var(--line); }
 .vt-card thead button { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; text-align: inherit; }
@@ -80,7 +86,7 @@
 .vt-card tbody td, .vt-card tbody th { height: var(--vt-row-height); color: var(--vt-fg); }
 .vt-card .vt-check { width: 6.5%; text-align: right; }
 .vt-card .vt-check input {
-  position: relative; z-index: 1; width: 18px; height: 18px; padding: 0; margin: 0;
+  position: relative; width: 18px; height: 18px; padding: 0; margin: 0;
   vertical-align: middle; cursor: pointer; appearance: none;
   background: transparent; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--muted) 62%, transparent);
 }
@@ -99,9 +105,8 @@
 .vt-card .vt-name button span { display: grid; gap: 2px; min-width: 0; }
 .vt-card .vt-name strong { font-weight: 600; overflow-wrap: anywhere; }
 .vt-card .vt-name code { color: var(--muted); font-size: 12px; letter-spacing: -.03em; }
-.vt-card tbody .vt-name button::after { content: ""; position: absolute; inset: 0; }
-.vt-card .vt-chevron { position: absolute; right: 1.7%; color: var(--faint); }
-.vt-card .vt-view { width: 5%; }
+.vt-card .vt-chevron { flex-shrink: 0; color: var(--faint); }
+.vt-card tr > :last-child { padding-inline-end: var(--vt-pad); }
 .vt-card .vt-status { width: 14%; }
 .vt-status span { display: inline-flex; align-items: center; gap: 7px; font-size: .95em; }
 .vt-status span::first-letter { text-transform: uppercase; }
@@ -208,7 +213,6 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
   .vt-card .vt-rank { width: 55px; }
   .vt-card th, .vt-card td { padding-inline: 4px; }
   .vt-card .vt-check { width: 33px; }
-  .vt-card .vt-view { width: 25px; }
   .vt-search kbd { display: none; }
   .validator-metrics div { padding-inline: 9px; }
   .validator-metrics dd { font-size: 17px; }
