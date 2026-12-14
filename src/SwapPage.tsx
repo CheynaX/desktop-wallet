@@ -12,12 +12,11 @@ import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } fro
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo } from "./chainReads";
-import { pqCommand, pqErrorText } from "./pqKeys";
+import { pqErrorText } from "./pqKeys";
 import { refuseOfferShort } from "./requestGuards";
 import { AssetSelect, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { operationMessage } from "./walletData";
-import { walletPlatform } from "./walletPlatform";
 import "./wallet-flows.css";
 import "./lock-swap.css";
 
@@ -106,8 +105,8 @@ function MakeOffer(props: DataProps) {
   async function dispose() {
     const { draft, link } = held.current;
     held.current = { draft: null, link: null };
-    if (draft !== null) await releaseDraft(walletPlatform, draft);
-    if (link !== null) await closeLink(walletPlatform, link);
+    if (draft !== null) await releaseDraft(operations.platform, draft);
+    if (link !== null) await closeLink(operations.platform, link);
   }
   // A lock wipes the keys and the drafts with them: the review goes, what was typed stays.
   useEffect(() => {
@@ -115,8 +114,28 @@ function MakeOffer(props: DataProps) {
     return () => { unsubscribe(); void dispose(); };
   }, []);
 
+  // Invalidate a staged review as soon as the chain reaches the block before expiry.
+  useEffect(() => {
+    if (!review || busy || props.height === undefined) return;
+    const why = offerExpiryProblem(String(review.terms.expiryHeight), props.height);
+    if (why) {
+      void dispose();
+      setReview(null);
+      setProblem(why);
+    }
+  }, [review, busy, props.height]);
+
   const give = assets.find(item => item.id === giveId) ?? assets[0]!;
   const wantId = wantPick === OTHER ? wantOther.trim().toLowerCase() : wantPick;
+
+  async function readLiveHeight(): Promise<bigint> {
+    let status: { readonly height?: unknown } | null = null;
+    try { status = await operations.read(reader => reader.status()); } catch { status = null; }
+    if (!status || typeof status.height !== "number" || !Number.isSafeInteger(status.height) || status.height < 0) {
+      throw new Error("The current block height is unavailable. Wait for the network to sync before preparing an offer.");
+    }
+    return BigInt(status.height);
+  }
 
   async function prepare() {
     setBusy(true); setProblem("");
@@ -131,20 +150,24 @@ function MakeOffer(props: DataProps) {
       const giveUnits = assetUnits(giveAmount.trim(), give.decimals);
       const wantUnits = assetUnits(wantAmount.trim(), want.decimals);
       if (BigInt(giveUnits) === 0n || BigInt(wantUnits) === 0n) throw new Error("Both amounts must be more than zero.");
-      const expiryProblem = offerExpiryProblem(expiry, props.height);
+      const liveHeight = await readLiveHeight();
+      const expiryProblem = offerExpiryProblem(expiry, liveHeight);
       if (expiryProblem) throw new Error(expiryProblem);
       // An offer of more than the account holds is refused here, before anything is drafted.
       await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));
+      const freshHeight = BigInt(record.height) > liveHeight ? BigInt(record.height) : liveHeight;
+      const freshExpiryProblem = offerExpiryProblem(expiry, freshHeight);
+      if (freshExpiryProblem) throw new Error(freshExpiryProblem);
       const terms = { give: { asset: give.id, amount: giveUnits }, want: { asset: want.id, amount: wantUnits }, expiryHeight: Number(expiry), makerNonce: record.nonce.toString() };
       await dispose();
       // The account's current record says which keys sign the offer (a rotated, second-key or multisig account is not signed by this wallet's own key alone).
       const key = await operations.signingKey(record);
       if (key === undefined) throw new Error("The wallet is locked. Review again to continue.");
-      const link = await openLink(walletPlatform, operations.profileId);
+      const link = await openLink(operations.platform, operations.profileId);
       held.current.link = link.link;
       const made = await readDraft<{ kind: string; id: string; maker: string; give: { asset: string; amount: string }; want: { asset: string; amount: string }; expiryHeight: number; makerNonce: string } & TrustedChain>(
-        walletPlatform, "id_draft_offer", { link: link.link, key, terms: JSON.stringify(terms) });
+        operations.platform, "id_draft_offer", { link: link.link, key, terms: JSON.stringify(terms) });
       held.current.draft = made.draft;
       const shown = made.preview;
       const why = previewChainProblem(shown, pin, link);
@@ -159,11 +182,14 @@ function MakeOffer(props: DataProps) {
   async function sign(current: Review) {
     setBusy(true); setProblem("");
     try {
-      await walletPlatform.lockSettled();
-      const made = await pqCommand<{ offer: string }>("id_offer_sign", { draft: current.draft, carryKey: current.carry });
+      await operations.platform.lockSettled();
+      const liveHeight = await readLiveHeight();
+      const expiryProblem = offerExpiryProblem(String(current.terms.expiryHeight), liveHeight);
+      if (expiryProblem) throw new Error(expiryProblem);
+      const made = await operations.platform.command<{ offer: string }>("id_offer_sign", { draft: current.draft, carryKey: current.carry });
       // The draft is spent. The file must read as the offer that was shown.
       held.current.draft = null;
-      const read = parseOfferSummary(await pqCommand<string>("id_offer_read", { link: current.link.link, offerFile: made.offer }));
+      const read = parseOfferSummary(await operations.platform.command<string>("id_offer_read", { link: current.link.link, offerFile: made.offer }));
       if (read.id !== current.id || read.maker !== wallet.address || read.give.asset !== current.terms.give.asset || read.give.amount !== current.terms.give.amount
         || read.want.asset !== current.terms.want.asset || read.want.amount !== current.terms.want.amount || read.expiryHeight !== current.terms.expiryHeight || read.makerNonce !== current.terms.makerNonce) {
         throw new Error("The signed offer is not the one that was shown. Do not share it.");
@@ -197,7 +223,8 @@ function MakeOffer(props: DataProps) {
         { label: "Maker", value: wallet.address, mono: true },
         { label: "You give", value: side(review.terms.give), note: `Asset id ${review.terms.give.asset}` },
         { label: "You want", value: side(review.terms.want), note: `Asset id ${review.terms.want.asset}` },
-        { label: "Open until block", value: String(review.terms.expiryHeight) },
+        { label: "Expiry block", value: String(review.terms.expiryHeight), note: "First block that excludes the offer" },
+        { label: "Last possible fill block", value: String(review.terms.expiryHeight - 1) },
         { label: "Your account's nonce", value: review.terms.makerNonce, note: "The offer works only while this account sends nothing else." },
         { label: "Offer id", value: review.id, mono: true },
         { label: "Fee", value: "None: the taker pays the fee" },
@@ -234,15 +261,15 @@ function MakeOffer(props: DataProps) {
             : <Facts label="The asset you want" rows={[{ label: "Asset id", value: wantPick, mono: true }]} />}
         </div>
       </div>
-      <Field label="Offer stays open until block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
-      <Note>{props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{release ? `A block takes ${release.blockTime} seconds.` : ""} This offer uses your account’s current transaction number. Sending another transaction from this account cancels it.</Note>
+      <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
+      <Note>The expiry block is the first block that excludes the offer; the last block a taker can fill it is one block earlier. {props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : "Current block height is unavailable until the network syncs. "}{release ? `A block takes ${release.blockTime} seconds. ` : ""}This offer uses your account’s current transaction number. Sending another transaction from this account cancels it.</Note>
       {problem && <p className="flow-error" role="alert">{operationMessage(problem, props.privateMode)}</p>}
       <button className="button button-primary" type="submit" disabled={busy || giveAmount.trim() === "" || wantAmount.trim() === "" || expiry.trim() === "" || (wantPick === OTHER && wantOther.trim() === "")}>{busy ? "Working…" : "Review the offer"}</button>
     </form>
   </Section>;
 }
 
-type Taken = { readonly file: string; readonly offer: OfferSummary; readonly names: Record<string, AssetRef> };
+type Taken = { readonly file: string; readonly offer: OfferSummary; readonly names: Record<string, AssetRef>; readonly readHeight?: bigint };
 
 function TakeOffer(props: DataProps) {
   const [text, setText] = useState("");
@@ -255,12 +282,17 @@ function TakeOffer(props: DataProps) {
     try {
       props.operations.requireIdentity();
       const file = text.trim();
-      const link = await openLink(walletPlatform, props.operations.profileId);
+      const link = await openLink(props.operations.platform, props.operations.profileId);
       let offer: OfferSummary;
-      try { offer = parseOfferSummary(await pqCommand<string>("id_offer_read", { link: link.link, offerFile: file })); } finally { await closeLink(walletPlatform, link.link); }
+      try { offer = parseOfferSummary(await props.operations.platform.command<string>("id_offer_read", { link: link.link, offerFile: file })); } finally { await closeLink(props.operations.platform, link.link); }
       const names: Record<string, AssetRef> = { [ROOT_ASSET_ID]: rootRef(props.operations.ticker) };
       for (const id of [offer.give.asset, offer.want.asset]) if (!names[id]) names[id] = await props.operations.read(reader => readAssetInfo(reader, id));
-      setTaken({ file, offer, names });
+      let readHeight = props.height;
+      try {
+        const status = await props.operations.read(reader => reader.status());
+        if (typeof status.height === "number" && Number.isSafeInteger(status.height) && status.height >= 0) readHeight = BigInt(status.height);
+      } catch { /* fall back to props.height; TakeReview fails closed when unavailable */ }
+      setTaken({ file, offer, names, readHeight });
     } catch (reason) { setProblem(pqErrorText(reason, "This offer could not be read.")); } finally { setBusy(false); }
   }
 
@@ -278,7 +310,11 @@ function TakeOffer(props: DataProps) {
 function TakeReview({ taken, ...props }: DataProps & { taken: Taken }) {
   const [memo, setMemo] = useState("");
   const { offer, names } = taken;
-  const open = props.height === undefined || props.height + 1n < BigInt(offer.expiryHeight);
+  const knownHeight = props.height !== undefined && taken.readHeight !== undefined
+    ? (props.height > taken.readHeight ? props.height : taken.readHeight)
+    : (props.height ?? taken.readHeight);
+  const expired = knownHeight !== undefined && knownHeight + 1n >= BigInt(offer.expiryHeight);
+  const open = knownHeight !== undefined && !expired;
   const mine = offer.maker === props.operations.wallet().address;
   const line = (side: { asset: string; amount: string }) => { const asset = names[side.asset]!; return `${exactAmount(BigInt(side.amount), asset.decimals)} ${safe(asset.symbol)}`; };
   return <RequestFlow {...props} title="Take the offer" form={{ id: offer.id, memo }} ready={open && !mine}
@@ -287,11 +323,12 @@ function TakeReview({ taken, ...props }: DataProps & { taken: Taken }) {
       { label: "Maker", value: offer.maker, mono: true },
       { label: "You get", value: line(offer.give), note: `Asset id ${offer.give.asset}` },
       { label: "You pay", value: line(offer.want), note: `Asset id ${offer.want.asset}` },
-      { label: "Open until block", value: String(offer.expiryHeight) },
+      { label: "Expiry block", value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
       { label: "Offer id", value: offer.id, mono: true },
     ]} />
     {mine && <p className="flow-error" role="alert">This is your own offer. You cannot take it.</p>}
-    {!open && <p className="flow-error" role="alert">This offer has expired.</p>}
+    {knownHeight === undefined && <p className="flow-error" role="alert">The current block height is unavailable. Wait for the network to sync before taking an offer.</p>}
+    {expired && <p className="flow-error" role="alert">This offer has expired.</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }

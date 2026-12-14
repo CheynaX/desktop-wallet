@@ -257,9 +257,13 @@ test("confirming saves the files first, then signs, then sends, and shows where 
   expect(instructions).toContain("Keep the consensus key file and signing record on the forger host.");
   expect(screen.getByRole("button", { name: "Open the validator setup guide" })).toBeTruthy();
   expect(instructions).toContain(`heartwood service install --role forger --never-signed ${FUNDED_ADDRESS} --network testnet`);
+  expect(instructions).toContain(`heartwood doctor --network testnet --check forger.signing-record --validator ${FUNDED_ADDRESS}`);
+  expect(instructions).toContain("heartwood service install --role forger --network testnet");
+  expect(instructions).toContain("systemctl --user restart heartwood-testnet-forger.service");
   expect(instructions).toContain(`heartwood forger run --never-signed ${FUNDED_ADDRESS} --network testnet`);
   expect(instructions).toContain("Use the normal start with an existing signing record.");
   expect(instructions).toContain("stop the foreground forger and start the service normally.");
+  expect(PUBLIC_PAGES.validatorFirstBlock).toBe("https://docs.iceroot.com/validators/start/#6-start-one-forger");
   fireEvent.click(screen.getByRole("button", { name: "Open the first-block and signing-record guide" }));
   expect(await screen.findByText(`Your browser could not be opened. Copy ${PUBLIC_PAGES.validatorFirstBlock} to read the guide.`)).toBeTruthy();
   expect(document.querySelector(".validator-next-steps")?.textContent).not.toContain("<network>");

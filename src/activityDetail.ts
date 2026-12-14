@@ -31,6 +31,8 @@ export type ActivityRow = {
   readonly direction: 'sent' | 'received' | 'to-self' | 'other';
   readonly lines: readonly ActivityLine[];
   readonly timestampMs?: number;
+  /** Asset id associated with an asset issuance, metadata update, or authority transaction, for direct management navigation. */
+  readonly assetId?: string;
 };
 export type ActivityPage = { readonly rows: readonly ActivityRow[]; readonly total: number; readonly nextOffset: number | null };
 
@@ -158,6 +160,11 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const sum = (entries: readonly Op[], sign = 1n) => entries.reduce((total, op) => total + (op.amount ?? 0n) * sign, 0n);
   let headline = typeLabel(type);
   let direction: ActivityRow['direction'] = mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
+  let assetId: string | undefined;
+  const recordAssetId = (value: unknown) => {
+    const text = asText(value);
+    if (/^[0-9a-f]{64}$/.test(text) && text !== ROOT_ASSET) assetId = text;
+  };
 
   switch (type) {
     case 'TRANSFER': {
@@ -198,7 +205,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       const decimals = typeof body['decimals'] === 'number' ? body['decimals'] : created?.decimals ?? 0;
       headline = `Asset created · ${symbol}`;
       line('Name', asText(body['name']));
-      if (created) line('Asset id', created.id, true);
+      if (created) { line('Asset id', created.id, true); recordAssetId(created.id); }
       const supply = unitsOf(body['supply']);
       if (supply !== null) line('Supply', `${exactAmount(supply, decimals)} ${symbol}`);
       const distribution = asList(body['distribution']);
@@ -213,14 +220,25 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     }
     case 'ASSET_METADATA_UPDATE': {
       headline = `Asset metadata changed · ${asset(body['asset_id'])}`;
+      recordAssetId(body['asset_id']);
+      if (assetId) line('Asset id', assetId, true);
       const metadata = asRecord(body['metadata']);
       line('Metadata', typeof metadata['uri'] === 'string' ? asText(metadata['uri']) : 'Removed');
       break;
     }
-    case 'AUTHORITY_PROPOSE': headline = `Asset authority offered · ${asset(body['asset_id'])}`; account('Offered to', asText(body['holder'])); break;
+    case 'AUTHORITY_PROPOSE':
+      headline = `Asset authority offered · ${asset(body['asset_id'])}`;
+      recordAssetId(body['asset_id']);
+      if (assetId) line('Asset id', assetId, true);
+      account('Offered to', asText(body['holder']));
+      break;
     case 'AUTHORITY_ACCEPT':
     case 'AUTHORITY_CANCEL':
-    case 'AUTHORITY_RENOUNCE': headline = `${typeLabel(type)} · ${asset(body['asset_id'])}`; break;
+    case 'AUTHORITY_RENOUNCE':
+      headline = `${typeLabel(type)} · ${asset(body['asset_id'])}`;
+      recordAssetId(body['asset_id']);
+      if (assetId) line('Asset id', assetId, true);
+      break;
     case 'ASSET_EXIT': {
       const amount = unitsOf(body['amount']);
       const currency = ops.find(op => op.currency)?.currency ?? null;
@@ -319,6 +337,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   return {
     id, height: block['index'] as number, type, sender, fee, memo: asText(meta['memo']), finalized, headline, direction, lines,
     ...(timestamp !== undefined ? { timestampMs: timestamp } : {}),
+    ...(assetId !== undefined ? { assetId } : {}),
   };
 }
 

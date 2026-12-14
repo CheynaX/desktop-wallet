@@ -3,10 +3,11 @@
 // (the document pointer, the authority offer, accept, withdraw, give up). Every transaction goes through the wallet's
 // own review and signing (RequestFlow); no validator function is here.
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
+import { errorText } from "./network";
 import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, type AssetRef, type AuthorityAction } from "./assetOps";
-import { readAssetInfo, readCreatedAssets, type AssetInfo } from "./chainReads";
+import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
 import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -44,27 +45,36 @@ export function ExitAsset({ asset, ...props }: DataProps & { asset: HeldAsset })
   </RequestFlow>;
 }
 
-export function CreateAsset(props: DataProps) {
+export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageAsset?: (id: string) => void }) {
   const [form, setForm] = useState({ name: "", symbol: "", decimals: "6", supply: "", metadataUri: "", metadataHash: "" });
   const [rows, setRows] = useState<{ recipient: string; amount: string }[]>([]);
   const [memo, setMemo] = useState("");
   const set = (change: Partial<typeof form>) => setForm(before => ({ ...before, ...change }));
   const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
   return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={form.name.trim() !== "" && form.symbol.trim() !== "" && form.supply.trim() !== "" && !metaProblem}
-    make={() => assetCreateRequest(props.operations.platform, { ...form, distribution: rows }, memo, props.operations.addressCheck)}>
+    make={() => assetCreateRequest(props.operations.platform, { ...form, distribution: rows }, memo, props.operations.addressCheck)}
+    sentAction={onManageAsset ? sent => {
+      const createdId = sent.after?.find(row => row.label === "New asset id")?.value;
+      return createdId && ASSET_ID.test(createdId)
+        ? <button type="button" className="button button-secondary" onClick={() => onManageAsset(createdId)}>Manage asset authority</button>
+        : null;
+    } : undefined}>
     <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
     <Field label="Asset name" value={form.name} onChange={name => set({ name })} maxLength={32} />
     <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} maxLength={12} />
     <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
+    <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
       <Field label={`Recipient ${index + 1} address`} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} mono />
       <Field label={`Amount for recipient ${index + 1}`} value={row.amount} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
-    {rows.length < DISTRIBUTION_MAX && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>}
+    {rows.length < DISTRIBUTION_MAX
+      ? <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>
+      : <p className="flow-note" role="status">Maximum of {DISTRIBUTION_MAX} initial recipients reached.</p>}
     <p className="flow-note">Each listed recipient receives their amount at issuance. Your wallet receives the remainder plus any amount you assign to its own address.</p>
     <h3>Document (optional)</h3>
     <Field label="Document address" value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
@@ -74,24 +84,94 @@ export function CreateAsset(props: DataProps) {
   </RequestFlow>;
 }
 
+function usePagedAssets(
+  props: Pick<DataProps, "operations">,
+  deps: readonly unknown[],
+  load: (from: number) => Promise<AssetListPage | { readonly supported: false }>,
+  failure: string,
+) {
+  const first = useChain(props.operations, deps, () => load(0), failure);
+  const [more, setMore] = useState<AssetListPage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  useEffect(() => { setMore(null); setProblem(""); }, [first.data]);
+  const unsupported = first.data !== null && "supported" in first.data && first.data.supported === false;
+  const page0 = first.data && !unsupported ? (first.data as AssetListPage) : null;
+  const assets = page0 ? [...page0.assets, ...(more?.assets ?? [])] : null;
+  const next = more ? more.next : page0?.next ?? null;
+  const total = more ? more.total : page0?.total ?? 0;
+  const showMore = async () => {
+    if (next === null || busy) return;
+    setBusy(true); setProblem("");
+    try {
+      const page = await load(next);
+      if ("supported" in page && page.supported === false) return;
+      const slice = page as AssetListPage;
+      setMore(before => ({ assets: [...(before?.assets ?? []), ...slice.assets], next: slice.next, total: slice.total }));
+    } catch (reason) { setProblem(errorText(reason, failure)); } finally { setBusy(false); }
+  };
+  return { assets, unsupported, error: first.error, next, total, busy, problem, showMore };
+}
+
+function AssetAuthorityList({
+  prefix, assets, next, total, busy, problem, showMore, moreLabel, onOpen,
+}: {
+  prefix: string;
+  assets: readonly AssetInfo[];
+  next: number | null;
+  total: number;
+  busy: boolean;
+  problem: string;
+  showMore: () => Promise<void>;
+  moreLabel: string;
+  onOpen: (id: string) => void;
+}) {
+  return <>
+    <ul className="operation-assets">{assets.map(asset => <li key={asset.id}>
+      <div><strong>{safe(asset.symbol)} · {safe(asset.name)}</strong><code id={`${prefix}-${asset.id}`}>{asset.id}</code></div>
+      <button className="button button-secondary" aria-label={`Manage ${asset.symbol}`} aria-describedby={`${prefix}-${asset.id}`} onClick={() => onOpen(asset.id)}>Manage</button>
+    </li>)}</ul>
+    {next !== null && <>
+      <p className="flow-note" role="status">Showing {assets.length} of {total}.</p>
+      <button type="button" className="button button-secondary" disabled={busy} onClick={() => { void showMore(); }}>{busy ? "Reading…" : moreLabel}</button>
+      {problem && <p className="flow-error" role="alert">{problem}</p>}
+    </>}
+  </>;
+}
+
 export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id: string) => void }) {
   const listId = useId();
   const address = props.operations.wallet().address;
-  const { data, error } = useChain(props.operations, [address, props.height], reader => readCreatedAssets(reader, address), "The assets this wallet made could not be read.");
+  const deps = [address, props.height, props.revision];
+  const created = usePagedAssets(props, deps, from => props.operations.read(reader => readCreatedAssetsFrom(reader, address, from)), "The issuance history for this wallet could not be read.");
+  const loadAuthority = (role: AuthorityRoleFilter) => (from: number) => props.operations.read(reader => readAuthorityAssetsFrom(reader, address, role, from));
+  const held = usePagedAssets(props, deps, loadAuthority("holder"), "Held asset authorities could not be read.");
+  const pending = usePagedAssets(props, deps, loadAuthority("pending"), "Pending asset authority offers could not be read.");
   const [id, setId] = useState("");
   const typed = id.trim().toLowerCase();
-  return <Section title="Assets I manage" onExit={onExit}>
-    <p className="flow-note">Open any asset by its id to accept an authority offered to you, or to change one you hold.</p>
+  const authorityUnsupported = held.unsupported || pending.unsupported;
+  return <Section title="Issuance history & authority" onExit={onExit}>
+    <p className="flow-note">Open any asset by its id to accept an authority offered to you, or to manage one you hold.</p>
     <Field label="Asset id" value={id} onChange={setId} mono maxLength={64} />
     <button className="button button-secondary" disabled={!ASSET_ID.test(typed)} onClick={() => onOpen(typed)}>Open</button>
-    <h3>Made by this wallet</h3>
-    <p className="flow-note">This is the history of what this wallet made, including assets whose authority it has since handed on. An asset whose authority was handed or offered to this wallet is not listed: open it by its id above.</p>
-    {!data && <Loading error={error} />}
-    {data?.length === 0 && <p>This wallet has not made an asset.</p>}
-    {data && data.length > 0 && <ul className="operation-assets">{data.map(asset => <li key={asset.id}>
-      <div><strong>{safe(asset.symbol)} · {safe(asset.name)}</strong><code id={`${listId}-${asset.id}`}>{asset.id}</code></div>
-      <button className="button button-secondary" aria-label={`Manage ${asset.symbol}`} aria-describedby={`${listId}-${asset.id}`} onClick={() => onOpen(asset.id)}>Manage</button>
-    </li>)}</ul>}
+    {authorityUnsupported ? <>
+      <h3>Held and pending authorities</h3>
+      <p className="flow-note">This network node does not yet list authorities held by or offered to an account. Open a held or pending asset authority by its id above, from an Activity entry, from an asset receipt, or from Asset holdings.</p>
+    </> : <>
+      <h3>Pending authority offers</h3>
+      {!pending.assets && <Loading error={pending.error} />}
+      {pending.assets?.length === 0 && <p>No pending authority offers for this wallet.</p>}
+      {pending.assets && pending.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-pending`} assets={pending.assets} next={pending.next} total={pending.total} busy={pending.busy} problem={pending.problem} showMore={pending.showMore} moreLabel="Show more pending authorities" onOpen={onOpen} />}
+      <h3>Authorities held</h3>
+      {!held.assets && <Loading error={held.error} />}
+      {held.assets?.length === 0 && <p>This wallet holds no discovered asset authorities.</p>}
+      {held.assets && held.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-held`} assets={held.assets} next={held.next} total={held.total} busy={held.busy} problem={held.problem} showMore={held.showMore} moreLabel="Show more held authorities" onOpen={onOpen} />}
+    </>}
+    <h3>Issuance history</h3>
+    <p className="flow-note">This is the issuance history of assets created by this wallet, including assets whose authority it has since handed on. An asset created by another issuer is not listed here: open it by its id above or from Activity.</p>
+    {!created.assets && <Loading error={created.error} />}
+    {created.assets?.length === 0 && <p>This wallet has not made an asset.</p>}
+    {created.assets && created.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-created`} assets={created.assets} next={created.next} total={created.total} busy={created.busy} problem={created.problem} showMore={created.showMore} moreLabel="Show more issued assets" onOpen={onOpen} />}
   </Section>;
 }
 

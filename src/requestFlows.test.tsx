@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
+import { ChainError } from "./shared/wallet-ops/heartwood";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
@@ -138,20 +139,37 @@ test("making an asset asks for a name, a symbol and a supply, and names the docu
   expect(review.disabled).toBe(true);
 });
 
+test("creating an asset displays the 256-recipient capacity through 65 and 256 rows and stops at 256", () => {
+  const { props } = account({});
+  render(<CreateAsset {...props} />);
+  expect(screen.getByText("Up to 256 initial recipients (0 of 256).")).toBeTruthy();
+  const add = screen.getByRole("button", { name: "Add recipient" });
+  for (let i = 0; i < 65; i += 1) fireEvent.click(add);
+  expect(screen.getByText("Up to 256 initial recipients (65 of 256).")).toBeTruthy();
+  expect(screen.getByLabelText("Recipient 65 address")).toBeTruthy();
+  for (let i = 65; i < 256; i += 1) fireEvent.click(add);
+  expect(screen.getByText("Up to 256 initial recipients (256 of 256).")).toBeTruthy();
+  expect(screen.getByLabelText("Recipient 256 address")).toBeTruthy();
+  expect(screen.getByText("Maximum of 256 initial recipients reached.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add recipient" })).toBeNull();
+});
+
 const wireLock = (over: Record<string, unknown>) => ({
   lock_id: LOCK, kind: "time-lock", role: "recipient", sender: "tice1sender", recipient: FUNDED_ADDRESS, amount: "500",
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,
 });
 
-function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}) {
+function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}, statusHeight = 40) {
   const relay = { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
   return {
     networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    status: async () => ({ height: statusHeight, hash: "b".repeat(64), timestampMs: 1_700_000_000_000, synced: true, chainId: 27668, genesisHash: "a".repeat(64), finalizedHeight: statusHeight }),
     account: async () => ({ balance: ROOT_BALANCE }), assetBalances: async () => [GOLD],
     post: async (_base: string, route: string, body: Record<string, unknown>) => {
       if (route === "/network/configuration") return relay;
       if (route === "/account/locks") return { locks: locks.filter(lock => lock["role"] === body["role"]) };
       if (route === "/lock") return { lock: { lock_id: LOCK, kind: "htlc", state: "open", ...detail } };
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: statusHeight, hash: "b".repeat(64) }, authentication: { state: "none" } };
       throw new Error(route);
     },
   };
@@ -172,6 +190,96 @@ test("an empty wallet shows one lock inbox with both ways to start a payment", a
   expect(screen.getByRole("button", { name: "Lock until a time", description: /can’t take it back/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Lock with a hash", description: /secret/ }));
   expect(await screen.findByLabelText("Expiry block")).toBeTruthy();
+});
+
+test("time-lock scheduling rejects skipped local hours, offers both UTC offsets for repeated hours, and supports explicit UTC mode", async () => {
+  const procEnv = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+  const previousTz = procEnv["TZ"];
+  procEnv["TZ"] = "America/New_York";
+  try {
+    const recipient = "tice1recipient0000";
+    const epochUnix = 1_700_000_000;
+    const blockTime = 8;
+    const slotFor = (iso: string) => Math.ceil((Date.parse(iso) / 1000 - epochUnix) / blockTime);
+    const reader = lockReader([]);
+    const made = account({ kind: "time-lock-transfer", operation: { asset: "0".repeat(64), entries: [] } }, { reader });
+    vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+    render(<LocksPage {...made.props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+    const review = await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
+    fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+
+    // Skipped hour (2027-03-14 02:30 in America/New_York) is rejected inline and blocks review.
+    fireEvent.change(screen.getByLabelText("Opens at"), { target: { value: "2027-03-14T02:30" } });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/does not exist/i);
+    expect(review.disabled).toBe(true);
+
+    // Repeated hour (2027-11-07 01:30 in America/New_York) requires explicit offset selection and resolves both instants.
+    fireEvent.change(screen.getByLabelText("Opens at"), { target: { value: "2027-11-07T01:30" } });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/happens twice/i);
+    expect(review.disabled).toBe(true);
+    const offsetSelect = screen.getByLabelText("UTC offset for repeated time") as HTMLSelectElement;
+    expect(Array.from(offsetSelect.options).map(option => option.textContent)).toEqual([
+      "Choose which occurrence",
+      "UTC-04:00 (2027-11-07 05:30 UTC)",
+      "UTC-05:00 (2027-11-07 06:30 UTC)",
+    ]);
+
+    const origCmd = made.command.getMockImplementation();
+    made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+      if (name === "id_draft_time_lock_transfer") {
+        const entries = JSON.parse(String(args["entries"]));
+        return {
+          draft: 9,
+          preview: JSON.stringify({
+            id: "cc".repeat(32), kind: "time-lock-transfer", sender: FUNDED_ADDRESS, fee: "1000", feeFloor: "1000", nonce: "1",
+            memo: "", chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
+            operation: { asset: "0".repeat(64), entries },
+          }),
+          escrowIds: ["dd".repeat(32)],
+        };
+      }
+      return origCmd ? origCmd(name, args) : undefined;
+    }) as never);
+
+    fireEvent.change(offsetSelect, { target: { value: "-240" } });
+    expect(review.disabled).toBe(false);
+    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
+    fireEvent.click(review);
+    await screen.findByRole("button", { name: "Sign and send" });
+    const earlierDraft = made.command.mock.calls.filter(call => call[0] === "id_draft_time_lock_transfer").at(-1);
+    expect(JSON.parse(String((earlierDraft![1] as Record<string, unknown>)["entries"]))[0].unlockSlot).toBe(slotFor("2027-11-07T05:30:00Z"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+    await screen.findByLabelText("UTC offset for repeated time");
+
+    fireEvent.change(screen.getByLabelText("UTC offset for repeated time"), { target: { value: "-300" } });
+    expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/Opens 2027-11-07 06:30 UTC/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByRole("button", { name: "Sign and send" });
+    const laterDraft = made.command.mock.calls.filter(call => call[0] === "id_draft_time_lock_transfer").at(-1);
+    expect(JSON.parse(String((laterDraft![1] as Record<string, unknown>)["entries"]))[0].unlockSlot).toBe(slotFor("2027-11-07T06:30:00Z"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+    await screen.findByLabelText("Opens at");
+
+    // Switching to explicit UTC mode converts to 06:30 UTC and drafts the exact slot for 05:30 UTC when edited.
+    fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+    const utcInput = screen.getByLabelText("Opens at (UTC)") as HTMLInputElement;
+    expect(utcInput.value).toBe("2027-11-07T06:30");
+    fireEvent.change(utcInput, { target: { value: "2027-11-07T05:30" } });
+    expect(screen.getByText(/Opens 2027-11-07 05:30 UTC/)).toBeTruthy();
+    const expectedSlot = slotFor("2027-11-07T05:30:00Z");
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByRole("button", { name: "Sign and send" });
+    const draftCall = made.command.mock.calls.filter(call => call[0] === "id_draft_time_lock_transfer").at(-1);
+    expect(draftCall).toBeTruthy();
+    const draftedEntries = JSON.parse(String((draftCall![1] as Record<string, unknown>)["entries"]));
+    expect(draftedEntries[0].unlockSlot).toBe(expectedSlot);
+  } finally {
+    if (previousTz === undefined) delete procEnv["TZ"];
+    else procEnv["TZ"] = previousTz;
+  }
 });
 
 test("private locks obscure amounts in the inbox and the accessible claim label", async () => {
@@ -207,7 +315,7 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "10" } });
   fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
   fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "3" } });
-  fireEvent.change(screen.getByLabelText("Offer stays open until block"), { target: { value: "50" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
   fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("holds •••• ROOT");
@@ -215,6 +323,91 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   rerender(<SwapPage {...props} privateMode={false} />);
   expect(alert.textContent).toContain("holds 5 ROOT");
   expect(command).not.toHaveBeenCalled();
+});
+
+test("making a swap offer fails closed without a live height, refreshes before review and signing, and invalidates aged drafts", async () => {
+  // 1. Missing live height refuses before drafting.
+  const offlineReader = { ...lockReader([]), status: async () => { throw new Error("offline"); } };
+  const offline = account({}, { reader: offlineReader });
+  vi.spyOn(offline.props.operations, "pin").mockReturnValue(pin);
+  render(<SwapPage {...offline.props} height={undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/current block height is unavailable/i);
+  expect(offline.command).not.toHaveBeenCalled();
+  cleanup();
+
+  // 2. Tip+1 is refused on live refresh even when props.height was stale, and tip+2 reaches review with exclusive boundary wording;
+  // advancing the height during review invalidates and releases the draft before signing.
+  let liveHeight = 40;
+  const offerId = "ef".repeat(32);
+  const reader = {
+    ...lockReader([]),
+    status: async () => ({ height: liveHeight, hash: "b".repeat(64), timestampMs: 1_700_000_000_000, synced: true, chainId: 27668, genesisHash: "a".repeat(64), finalizedHeight: liveHeight }),
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/network/configuration") return { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: liveHeight, hash: "b".repeat(64) }, authentication: { state: "none" } };
+      if (route === "/account/locks") return { locks: [] };
+      throw new Error(`${route}:${JSON.stringify(body)}`);
+    },
+  };
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    if (name === "id_draft_offer") {
+      const terms = JSON.parse(String(args["terms"]));
+      return {
+        draft: 7,
+        preview: JSON.stringify({
+          kind: "offer", id: offerId, maker: FUNDED_ADDRESS, give: terms.give, want: terms.want,
+          expiryHeight: terms.expiryHeight, makerNonce: terms.makerNonce,
+          chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
+        }),
+      };
+    }
+    return origCmd ? origCmd(name, args) : undefined;
+  }) as never);
+  const { rerender } = render(<SwapPage {...made.props} height={38n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  // Stale prop height is 38, live height is 40 -> expiry 41 (tip + 1) must be refused on review.
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "41" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/block 42 or later/);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_offer", expect.anything());
+
+  // Expiry 42 (tip + 2) succeeds into review and shows exclusive boundary + last fill block 41.
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  const reviewFacts = within(screen.getByLabelText("What you sign"));
+  expect(reviewFacts.getByText("Expiry block").nextElementSibling?.textContent).toContain("42");
+  expect(reviewFacts.getByText("Expiry block").nextElementSibling?.textContent).toMatch(/first block that excludes the offer/i);
+  expect(reviewFacts.getByText("Last possible fill block").nextElementSibling?.textContent).toBe("41");
+
+  // Live relay advances to 41 right before clicking Sign (even before props.height updates): sign must recheck and refuse without signing.
+  liveHeight = 41;
+  fireEvent.click(screen.getByRole("button", { name: "Sign the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/block 43 or later/);
+  expect(made.command).not.toHaveBeenCalledWith("id_offer_sign", expect.anything());
+  expect(made.command).toHaveBeenCalledWith("id_draft_release", { draft: 7 });
+
+  // Prepare for expiry 43 at liveHeight 41, then advance props.height to 42 -> aged review auto-invalidates without clicking Sign.
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "43" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  rerender(<SwapPage {...made.props} height={42n} />);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/block 44 or later/);
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
 });
 
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
@@ -306,10 +499,112 @@ test("a validator key change and the reward share are desktop pages with their o
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-test("the list of assets a wallet made says it is a history, and that an authority handed to it is opened by id", () => {
-  const { props } = account({});
-  render(<MyAssets {...props} onOpen={() => undefined} />);
-  expect(screen.getByRole("heading", { name: "Made by this wallet" })).toBeTruthy();
-  expect(screen.getByText(/history of what this wallet made, including assets whose authority it has since handed on/)).toBeTruthy();
-  expect(screen.getByText(/An asset whose authority was handed or offered to this wallet is not listed: open it by its id above/)).toBeTruthy();
+test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {
+  const otherId = "f".repeat(64);
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset/list" && "creator" in body) return { assets: [], total_count: 0 };
+      if (route === "/asset/list" && ("holder" in body || "pending" in body)) {
+        throw new ChainError("refused", "unknown_field", { status: 400, nodeCode: "unknown_field" });
+      }
+      throw new Error(route);
+    },
+  };
+  const onOpen = vi.fn();
+  const { props } = account({}, { reader });
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(screen.getByRole("heading", { name: "Issuance history & authority" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Issuance history" })).toBeTruthy();
+  expect(screen.getByText(/issuance history of assets created by this wallet, including assets whose authority it has since handed on/i)).toBeTruthy();
+  expect(await screen.findByText(/does not yet list authorities held by or offered to an account/i)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Asset id"), { target: { value: otherId } });
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(onOpen).toHaveBeenCalledWith(otherId);
+});
+
+test("when a node supports /asset/list holder and pending filters, MyAssets pages non-issuer offers and tracks held authority transitions", async () => {
+  const alphaId = "8679a91578e23f57583edff436f6cf87057e42d91679b7d5ced41e4ed54142ba";
+  const bravoId = "a969de43e9b39e51a50880ae515211bc56e605f4e578e640d9b6bcf9fd1ad812";
+  const wireAsset = (id: string, symbol: string, name: string, holder: string, pending: string | null, creator: string) => ({
+    currency: { symbol, decimals: 6, metadata: { asset_id: id } },
+    name,
+    supply: "1000000",
+    authorities: { asset: { holder, pending } },
+    metadata: null,
+    created: { creator },
+  });
+  let phase: "before" | "accepted" | "transferred" = "before";
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route !== "/asset/list") throw new Error(route);
+      if ("creator" in body) return { assets: [], total_count: 0 };
+      if (body["holder"] === FUNDED_ADDRESS) {
+        if (phase === "accepted") {
+          return { assets: [wireAsset(alphaId, "AAA", "Alpha", FUNDED_ADDRESS, null, "tice1creator1")], total_count: 1 };
+        }
+        return { assets: [], total_count: 0 };
+      }
+      if (body["pending"] === FUNDED_ADDRESS) {
+        if (phase === "before") {
+          const offset = Number(body["offset"] ?? 0);
+          if (offset === 0) {
+            return { assets: [wireAsset(alphaId, "AAA", "Alpha", "tice1creator1", FUNDED_ADDRESS, "tice1creator1")], total_count: 2, next_offset: 1 };
+          }
+          return { assets: [wireAsset(bravoId, "BBB", "Bravo", "tice1creator2", FUNDED_ADDRESS, "tice1creator2")], total_count: 2 };
+        }
+        if (phase === "accepted") {
+          return { assets: [wireAsset(bravoId, "BBB", "Bravo", "tice1creator2", FUNDED_ADDRESS, "tice1creator2")], total_count: 1 };
+        }
+        return { assets: [], total_count: 0 };
+      }
+      throw new Error(`unexpected filter: ${JSON.stringify(body)}`);
+    },
+  };
+  const onOpen = vi.fn();
+  const { props } = account({}, { reader });
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(await screen.findByText("AAA · Alpha")).toBeTruthy();
+  expect(await screen.findByText("BBB · Bravo")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Manage AAA" }));
+  expect(onOpen).toHaveBeenCalledWith(alphaId);
+  fireEvent.click(screen.getByRole("button", { name: "Manage BBB" }));
+  expect(onOpen).toHaveBeenCalledWith(bravoId);
+
+  phase = "accepted";
+  cleanup();
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(await screen.findByText("AAA · Alpha")).toBeTruthy();
+  expect(await screen.findByText("BBB · Bravo")).toBeTruthy();
+
+  phase = "transferred";
+  cleanup();
+  render(<MyAssets {...props} onOpen={onOpen} />);
+  expect(await screen.findByText("No pending authority offers for this wallet.")).toBeTruthy();
+  expect(await screen.findByText("This wallet holds no discovered asset authorities.")).toBeTruthy();
+});
+
+test("creating an asset offers direct Manage asset authority navigation on the sent receipt", async () => {
+  const newAssetId = "a1".repeat(32);
+  const { props, command } = account({
+    kind: "asset-create",
+    operation: { name: "Bronze", symbol: "BRZ", decimals: 2, supply: "10000", metadata: null, distribution: [], creatorRemainder: "10000" },
+  });
+  const orig = command.getMockImplementation();
+  command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    const res = orig ? await orig(name, args) : undefined;
+    if (name === "id_draft_asset_create" && res && typeof res === "object") return { ...res, createdAsset: newAssetId };
+    return res;
+  }) as never);
+  const onManageAsset = vi.fn();
+  render(<CreateAsset {...props} onManageAsset={onManageAsset} />);
+  fireEvent.change(screen.getByLabelText("Asset name"), { target: { value: "Bronze" } });
+  fireEvent.change(screen.getByLabelText("Symbol"), { target: { value: "BRZ" } });
+  fireEvent.change(screen.getByLabelText("Decimals"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Whole supply"), { target: { value: "100" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Manage asset authority" }));
+  expect(onManageAsset).toHaveBeenCalledWith(newAssetId);
 });
