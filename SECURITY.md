@@ -38,4 +38,4 @@ Before running a downloaded desktop wallet installer, verify its cryptographic s
 
 ## Supported Versions
 
-Security fixes are released for the latest `0.1.x` release on the `prod` branch.
+Security fixes are released for the latest release on the `prod` branch only. Older releases are not patched and there are no backports; update to the latest release. See the [releases page](https://github.com/iceroot-network/desktop-wallet/releases).
