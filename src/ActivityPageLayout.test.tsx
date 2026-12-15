@@ -11,7 +11,10 @@ import { recordedHistories, recordedNetwork } from "./test/replay";
 import { loadWalletData } from "./walletData";
 
 /** The part of Node's `fs` module used here (the project has no Node types). */
-interface NodeFs { readFileSync(path: URL, encoding: "utf8"): string }
+interface NodeFs {
+  readFileSync(path: URL, encoding: "utf8"): string;
+  readdirSync(path: URL, options: { withFileTypes: true }): { name: string; isDirectory(): boolean }[];
+}
 // Imported by a name held in a variable, which the type checker accepts without type declarations.
 const fsModule: string = "node:fs";
 const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
@@ -73,30 +76,59 @@ function rules(text: string): Rule[] {
 }
 
 const usesContainerUnit = (value: string) => /\d\s*cq(?:i|w|h|b|min|max)\b/.test(value);
+const isGuard = (text: string) => /^@supports\s*\(\s*width\s*:\s*1cqi\s*\)/.test(text);
 
-test.each(["wallet-tables.css", "validator-table.css"])("%s sets a size in a container query unit only where the unit is read", file => {
+/** Every stylesheet of the app, found by walking the src folder (test fixtures excluded). */
+function stylesheets(folder = ""): string[] {
+  const found: string[] = [];
+  for (const entry of fs.readdirSync(new URL(folder, new URL(here, import.meta.url)), { withFileTypes: true })) {
+    if (entry.isDirectory()) { if (entry.name !== "test") found.push(...stylesheets(`${folder}${entry.name}/`)); }
+    else if (entry.name.endsWith(".css")) found.push(`${folder}${entry.name}`);
+  }
+  return found.sort();
+}
+const sheets = stylesheets();
+
+test("the guard looks at every stylesheet of the app", () => {
+  expect(sheets.length).toBeGreaterThan(25);
+  for (const file of ["names.css", "vote-review.css", "wallet-vote-split.css", "workspace.css", "styles.css", "wallet-tables.css", "validator-table.css"]) expect(sheets).toContain(file);
+});
+
+// A WebKit that does not read container query units drops a declaration that uses one, so a size given in them sits only
+// inside a @supports for the unit; even inside @container, whose own support does not say the unit is read.
+test.each(sheets)("%s sets a size in a container query unit only where the unit is read", file => {
   const unguarded: string[] = [];
   for (const { prelude, declarations } of rules(sheet(file))) {
-    // A block inside @container or a @supports for the unit is read only where the unit is.
-    if (prelude.some(text => text.startsWith("@container") || /^@supports\s*\(\s*width\s*:\s*1cqi\s*\)/.test(text))) continue;
-    for (const [property, value] of declarations) if (usesContainerUnit(value)) unguarded.push(`${prelude[prelude.length - 1]} { ${property}: ${value} }`);
+    if (prelude.some(isGuard)) continue;
+    for (const [property, value] of declarations) if (usesContainerUnit(value)) unguarded.push(`${prelude.join(" { ")} { ${property}: ${value} }`);
   }
   expect(unguarded).toEqual([]);
 });
 
 // A minifier keeps only the last of two declarations of one property, so a plain size written just before a cqi one
-// would be lost from the built sheet: the plain size is the rule's own and the cqi one is a later @supports rule.
-test.each(["wallet-tables.css", "validator-table.css"])("%s has a plain size for each size it gives in a container query unit", file => {
+// would be lost from the built sheet: the plain size is the rule's own and the cqi one is a later @supports rule that
+// sits right after it (so the rules between them cannot be overridden by it).
+test.each(sheets)("%s has a plain size for each size it gives in a container query unit", file => {
   const all = rules(sheet(file));
-  const guarded = all.filter(rule => rule.prelude.some(text => /^@supports\s*\(\s*width\s*:\s*1cqi\s*\)/.test(text)));
-  expect(guarded.length).toBeGreaterThan(0);
-  for (const rule of guarded) {
-    const selector = rule.prelude[rule.prelude.length - 1]!;
+  for (const rule of all.filter(other => other.prelude.some(isGuard))) {
+    const outer = rule.prelude.filter(text => !isGuard(text));
     for (const [property] of rule.declarations.filter(([, value]) => usesContainerUnit(value))) {
-      const base = all.find(other => other !== rule && other.prelude.length === 1 && other.prelude[0] === selector && other.declarations.some(([name, value]) => name === property && !usesContainerUnit(value)));
-      expect(base, `${selector} { ${property} }`).toBeDefined();
+      const base = all.find(other => other !== rule && !other.prelude.some(isGuard) && other.prelude.join("|") === outer.join("|")
+        && other.declarations.some(([name, value]) => (name === property || (name === "font" && property.startsWith("font-"))) && !usesContainerUnit(value)));
+      expect(base, `${outer.join(" { ")} { ${property} }`).toBeDefined();
     }
   }
+});
+
+test("the guarded sizes of the app are not all in one sheet", () => {
+  const guarded = sheets.filter(file => rules(sheet(file)).some(rule => rule.prelude.some(isGuard)));
+  expect(guarded).toEqual(expect.arrayContaining(["names.css", "vote-review.css", "wallet-vote-split.css", "workspace.css", "styles.css", "wallet-tables.css", "validator-table.css"]));
+});
+
+test("the guard finds a size in a container query unit that is not inside @supports", () => {
+  const text = ".a { width: clamp(1px, 2cqi, 3px); } @container (max-width: 5px) { .b { font-size: 4cqi; } .c { margin: 0; } } @supports (width: 1cqi) { .d { --x: 3cqi; } }";
+  const found = rules(text).filter(({ prelude }) => !prelude.some(isGuard)).filter(({ declarations }) => declarations.some(([, value]) => usesContainerUnit(value)));
+  expect(found.map(rule => rule.prelude)).toEqual([[".a"], ["@container (max-width: 5px)", ".b"]]);
 });
 
 test("the stylesheet reader keeps the at-rules around each rule", () => {
