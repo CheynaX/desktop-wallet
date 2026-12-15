@@ -43,16 +43,28 @@ function VotePageRead({ onClose, ...props }: VotePageProps & { onClose: () => vo
   return <>{readError}<VoteFlow {...props} options={value} allowed={allowed} editing={action === "vote"} onAction={setAction} onExit={onClose} /></>;
 }
 
+/**
+ * The fewest validators a vote can name: the network's own minimum, or more when the cap on one validator's share asks
+ * for it. The shares are as even as whole basis points allow, so n validators fit under a cap of c basis points
+ * exactly when n is at least 10000 / c, rounded up.
+ */
+export function voteMinimum(rules: VoteRules): number {
+  const forShare = rules.maxBasisPointsPerValidator > 0 ? Math.ceil(10_000 / rules.maxBasisPointsPerValidator) : 0;
+  return Math.max(rules.minEntries, forShare);
+}
+
+const validatorsNoun = (count: number) => count === 1 ? "validator" : "validators";
+
 /** Why Review is not available yet, in words that name the number still missing, or null when the choice is acceptable. */
 export function voteGuidance(selected: number, rules: VoteRules, problem: string | null): string | null {
-  if (selected < rules.minEntries) {
-    const missing = rules.minEntries - selected;
-    const noun = rules.minEntries === 1 ? "validator" : "validators";
-    return `Select ${missing} more.\nMinimum ${rules.minEntries} ${noun} needed.`;
-  }
+  const minimum = voteMinimum(rules);
+  if (selected < minimum) return `Select ${minimum - selected} more.\nMinimum ${minimum} ${validatorsNoun(minimum)} needed.`;
   if (selected > rules.maxEntries) return `Review needs at most ${rules.maxEntries} validators: remove ${selected - rules.maxEntries}.`;
   return problem;
 }
+
+/** Whether some validator in the draft would get more than the share the network allows. */
+const overCap = (entries: readonly VoteEntry[], rules: VoteRules) => entries.some(entry => entry.basisPoints > rules.maxBasisPointsPerValidator);
 
 function shareRange(entries: readonly VoteEntry[]) {
   if (!entries.length) return "—";
@@ -106,6 +118,9 @@ function VoteFlow(props: VotePageProps & {
   const ready = editing && vote.problem === null && vote.names.length > 0;
   const guidanceId = useId();
   const guidance = editing ? voteGuidance(names.length, rules, vote.problem) : null;
+  const minimum = voteMinimum(rules);
+  const tooFew = names.length < minimum;
+  const shareOver = editing && overCap(vote.form.entries, rules);
   function change(next: string[]) {
     onAction("vote");
     const selected = new Set(next);
@@ -139,15 +154,21 @@ function VoteFlow(props: VotePageProps & {
         <dt>Selected validators</dt>
         <dd className="vt-selection">
           <span><strong>{names.length}</strong> <small>/ {rules.maxEntries}</small></span>
-          {rules.maxEntries > 0 && <span className="vt-meter" title={`Minimum ${rules.minEntries} validators`}>
+          {rules.maxEntries > 0 && <span className="vt-meter" title={`Minimum ${minimum} ${validatorsNoun(minimum)}`}>
             <progress aria-label="Selected validators" value={names.length} max={rules.maxEntries}
-              aria-valuetext={`${names.length} selected, minimum ${rules.minEntries}, maximum ${rules.maxEntries}`} />
-            <i style={{ left: (rules.minEntries / rules.maxEntries * 100) + "%" }} />
+              aria-valuetext={`${names.length} selected, minimum ${minimum}, maximum ${rules.maxEntries}`} />
+            <i style={{ left: (minimum / rules.maxEntries * 100) + "%" }} />
           </span>}
         </dd>
+        {editing && allowed && <dd className="vt-minimum" data-met={!tooFew}>
+          <span>{tooFew ? `Select at least ${minimum} ${validatorsNoun(minimum)}` : `At least ${minimum} ${validatorsNoun(minimum)} selected`}</span>
+          <span className="vt-minimum-count">{Math.min(names.length, minimum)} / {minimum}</span>
+        </dd>}
       </div>
       <div><dt>{editing ? "Draft share per validator" : "Weight per validator"}</dt>
-        <dd>{shareRange(editing ? vote.form.entries : identity.vote)}</dd>
+        <dd className={shareOver ? "vt-share-over" : undefined}
+          title={shareOver ? `One validator can receive at most ${rules.maxBasisPointsPerValidator / 100}% of your vote.` : undefined}>
+          {shareRange(editing ? vote.form.entries : identity.vote)}</dd>
       </div>
     </dl>
     {!allowed && (identity.validator ? <p>{copy.validatorCannotVote}</p>
@@ -161,7 +182,7 @@ function VoteFlow(props: VotePageProps & {
         warning: allowed && <VoteAlert flagged={flagged} remove={remove} /> }}
       actions={allowed && actions} />
     <div className="vt-context">
-      <p>From <strong>{safeText(props.walletName)}</strong> · Choose {rules.minEntries}–{rules.maxEntries} validators. {copy.voteHelp}</p>
+      <p>From <strong>{safeText(props.walletName)}</strong> · Choose {minimum}–{rules.maxEntries} validators. {copy.voteHelp}</p>
       {!editing && wallet && <WalletSelect {...wallet} />}
     </div>
     {current.length < identity.vote.length && <p role="status">Some validators in your current vote are unavailable. A new vote replaces the entire list.</p>}

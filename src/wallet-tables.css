@@ -11,12 +11,12 @@
 .wt-icon svg { width: 16px; height: 16px; }
 .wt-activity-heading { float: right; padding-top: 3px; }
 .wt-history .wallet-select, .wt-currency .wallet-select { min-width: 0; font-size: 13px; }
-.wt-history .wallet-select select, .wt-currency .wallet-select select { max-width: min(44cqi, 240px); min-width: 0; }
+.wt-history .wallet-select select, .wt-currency .wallet-select select { max-width: 240px; min-width: 0; }
 .wt-stats { display: flex; flex-wrap: wrap; row-gap: 14px; margin: 0 0 25px; color: var(--muted); font-size: 14px; }
-.wt-stats > div { padding-inline: clamp(20px, 3.4cqi, 48px); min-width: 0; }
+.wt-stats > div { padding-inline: clamp(20px, 3.4vw, 48px); min-width: 0; }
 .wt-stats > div:first-child { padding-left: 0; }
 .wt-stats > div + div { border-left: 1px solid var(--border); }
-.wt-stats dd { margin: 5px 0 0; color: var(--text); font-size: clamp(21px, 2.3cqi, 28px); font-weight: 600; letter-spacing: -.035em; line-height: 1.1; overflow-wrap: anywhere; }
+.wt-stats dd { margin: 5px 0 0; color: var(--text); font-size: clamp(21px, 2.3vw, 28px); font-weight: 600; letter-spacing: -.035em; line-height: 1.1; overflow-wrap: anywhere; }
 .wt-stats dd > span:last-child { color: var(--muted); font-size: .64em; letter-spacing: 0; }
 .wt-history-body { clear: both; }
 .wt-history .panel-head, .wt-assets .panel-head, .wt-currency .panel-head, .wt-account-grid .panel-head {
@@ -27,7 +27,7 @@
   padding: 14px var(--wt-pad); min-height: 62px; font-size: 14px; color: var(--muted);
 }
 .wt-toolbar { min-height: 68px; }
-.wt-tabs { display: flex; align-self: stretch; gap: clamp(15px, 2.35cqi, 28px); margin-block: -14px; }
+.wt-tabs { display: flex; align-self: stretch; gap: clamp(15px, 2.35vw, 28px); margin-block: -14px; }
 .wt-tabs button, .wt-pages button, .wt-sort, .wt-outline {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 0; background: none; padding: 0; color: inherit; font: inherit;
@@ -40,7 +40,7 @@
   display: flex; align-items: center; border: 1px solid var(--border); border-radius: 8px;
   min-height: 37px; padding: 0 12px; gap: 9px; font-size: 14px; color: var(--nav-label, var(--text));
 }
-.wt-search { margin-left: auto; width: clamp(185px, 24cqi, 285px); background: var(--field); color: var(--muted); }
+.wt-search { margin-left: auto; width: clamp(185px, 24vw, 285px); background: var(--field); color: var(--muted); }
 .wt-search svg { flex: none; }
 .wt-search input[type="search"] { min-width: 0; min-height: 0; height: 34px; width: 100%; padding: 0; color: var(--text); background: none; border: 0; border-radius: 0; box-shadow: none; font: inherit; }
 .wt-search input::placeholder { color: var(--muted); opacity: 1; }
@@ -54,7 +54,7 @@
 .wt-records {
   --columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, .86fr) minmax(0, 1.1fr) 18px;
   --row: 52px;
-  --col-gap: clamp(12px, 1.7cqi, 23px);
+  --col-gap: 16px;
   max-height: max(300px, calc(100vh - var(--top-height, 74px) - 320px));
   overflow: auto;
   scrollbar-color: var(--border) transparent;
@@ -134,7 +134,7 @@
 .wallet-dashboard .portfolio-hero { min-height: 0; overflow: visible; background: var(--surface); border-color: var(--line); }
 .wallet-dashboard .portfolio-hero:has(.scope-options) { z-index: 3; }
 .wallet-dashboard .portfolio-copy { padding: 23px var(--wt-pad); width: max(62%, min(460px, 100%)); }
-.wallet-dashboard .portfolio-copy h2 { font: 600 clamp(28px, 4cqi, 40px)/1.12 var(--ir-font-sans, system-ui); letter-spacing: -.045em; margin: 7px 0; overflow-wrap: anywhere; }
+.wallet-dashboard .portfolio-copy h2 { font: 600 clamp(28px, 4vw, 40px)/1.12 var(--ir-font-sans, system-ui); letter-spacing: -.045em; margin: 7px 0; overflow-wrap: anywhere; }
 .wallet-dashboard .portfolio-copy .connection-note { font-size: 13px; }
 .wallet-dashboard .portfolio-actions { margin-top: 17px; flex-wrap: wrap; }
 .wallet-dashboard .portfolio-actions .button { font-size: 14px; padding-inline: 16px; }
@@ -206,6 +206,20 @@
 .wt-asset-name { display: flex; align-items: center; gap: 12px; }
 .wt-asset-name strong { font-size: 15px; font-weight: 600; }
 .wt-asset-name code { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+
+/* Container query units (cqi) are not read by every WebKit the wallet runs on, and a declaration that uses one is dropped: the figures
+   of the Activity page ran together and its tabs lost their spacing. So each base rule above gives a plain size, and the sizes that follow
+   the width of the view are set only where cqi is read. They sit inside @supports because a minifier keeps only the last of two
+   declarations of one property, so a plain one written before them would be lost from the built sheet. */
+@supports (width: 1cqi) {
+  .wt-history .wallet-select select, .wt-currency .wallet-select select { max-width: min(44cqi, 240px); }
+  .wt-stats > div { padding-inline: clamp(20px, 3.4cqi, 48px); }
+  .wt-stats dd { font-size: clamp(21px, 2.3cqi, 28px); }
+  .wt-tabs { gap: clamp(15px, 2.35cqi, 28px); }
+  .wt-search { width: clamp(185px, 24cqi, 285px); }
+  .wt-records { --col-gap: clamp(12px, 1.7cqi, 23px); }
+  .wallet-dashboard .portfolio-copy h2 { font: 600 clamp(28px, 4cqi, 40px)/1.12 var(--ir-font-sans, system-ui); }
+}
 
 /* The same views are also embedded inside the narrower wallet details pane. */
 @container (max-width: 880px) {

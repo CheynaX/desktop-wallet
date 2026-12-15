@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
+import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
@@ -608,4 +608,43 @@ test("creating an asset offers direct Manage asset authority navigation on the s
   fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
   fireEvent.click(await screen.findByRole("button", { name: "Manage asset authority" }));
   expect(onManageAsset).toHaveBeenCalledWith(newAssetId);
+});
+
+test("changing the document of an asset to the one it has is stopped on the Details step, before any review", async () => {
+  const id = "c3".repeat(32);
+  const current = { uri: "https://example.org/gold.json", content_hash: "ab".repeat(32) };
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string) => {
+      if (route !== "/asset") throw new Error(route);
+      return { asset: { currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: id } }, name: "Gold", supply: "1000",
+        authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } }, metadata: current, created: { creator: FUNDED_ADDRESS } } };
+    },
+  };
+  const { props, command } = account({ kind: "asset-metadata-update", operation: { asset: id, metadata: { uri: "https://example.org/gold-2.json", contentHash: "ab".repeat(32) } } }, { reader });
+  render(<ManageAsset {...props} id={id} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Change the document" }));
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  const sentence = "The document of this asset is already the one entered.";
+  // Opened with the document it has: nothing to change yet.
+  expect(screen.getByRole("alert").textContent).toBe(sentence);
+  expect(review.disabled).toBe(true);
+  // The same address with the hash in capitals is the same document.
+  fireEvent.change(screen.getByLabelText("Document content hash"), { target: { value: "AB".repeat(32) } });
+  expect(screen.getByRole("alert").textContent).toBe(sentence);
+  expect(review.disabled).toBe(true);
+  // Spaces around the address do not make it another one.
+  fireEvent.change(screen.getByLabelText("Document address"), { target: { value: "  https://example.org/gold.json " } });
+  expect(review.disabled).toBe(true);
+  // Either part differing is a change.
+  fireEvent.change(screen.getByLabelText("Document content hash"), { target: { value: "cd".repeat(32) } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(review.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("Document content hash"), { target: { value: "ab".repeat(32) } });
+  fireEvent.change(screen.getByLabelText("Document address"), { target: { value: "https://example.org/gold-2.json" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(review.disabled).toBe(false);
+  fireEvent.click(review);
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(command).toHaveBeenCalledWith("id_draft_asset_metadata_update", expect.objectContaining({ asset: id }));
 });

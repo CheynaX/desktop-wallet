@@ -6,7 +6,7 @@
 import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
 import { errorText } from "./network";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, type AssetRef, type AuthorityAction } from "./assetOps";
+import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
 import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -213,7 +213,7 @@ function DocumentFlow({ info, ...props }: DataProps & { info: AssetInfo }) {
   const [hash, setHash] = useState(info.metadata?.contentHash ?? "");
   const [remove, setRemove] = useState(false);
   const [memo, setMemo] = useState("");
-  const problem = remove ? null : metadataProblem(uri, hash);
+  const problem = remove ? null : metadataProblem(uri, hash) ?? metadataUnchangedProblem(info.metadata, uri, hash);
   return <RequestFlow {...props} title={`Document of ${safe(info.symbol)}`} form={{ uri, hash, remove, memo }} ready={remove ? info.metadata !== null : uri.trim() !== "" && !problem}
     make={() => assetMetadataRequest(props.operations.platform, ref(info), uri, hash, remove, memo)}>
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
