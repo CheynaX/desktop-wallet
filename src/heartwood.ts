@@ -486,7 +486,15 @@ export class HeartwoodReader {
   async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { transaction_identifier: { hash: id }, limit: 1 });
     const { entries, skipped } = readHistory(answer, address);
-    if (skipped) bad("transaction lookup");
+    if (skipped) {
+      // Some indexers ignore the ID filter and return a page of unrelated records.
+      // Preserve those entries only when every ID rules out the requested transaction.
+      if (!entries.length) bad("transaction lookup");
+      for (const item of list(answer["transactions"], "transactions")) {
+        const transaction = rec(rec(item, "transactions[]")["transaction"], "transaction");
+        if (hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash") === id) bad("transaction lookup");
+      }
+    }
     return this.#withPayoutSources(entries, address);
   }
 

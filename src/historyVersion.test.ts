@@ -128,6 +128,14 @@ test("a pending transaction becomes final only on its own finalized flag", async
   }
 });
 
+test("a mixed lookup cannot hide a malformed target behind other records", async () => {
+  const page = structuredClone(mixed);
+  page.transactions.find(item => item.transaction.transaction_identifier.hash === hash)!.transaction.metadata.fee = "bad";
+  const { post, calls } = replay({ [search]: ({ body }: Call) => body.transaction_identifier ? page : mixed });
+  await expect(transactionState(new HeartwoodReader(target, post), sender, hash)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(versions(calls)).toEqual([undefined]);
+});
+
 test("a lookup never retries a different refusal or falls back to a successful history page on error", async () => {
   const pin = { chainId: "27668", genesisHash: RECORDED.configuration.genesis_hash };
   holdUnresolved(sender, hash, pin);
