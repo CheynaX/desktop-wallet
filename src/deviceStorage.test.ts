@@ -1,6 +1,7 @@
 // Every device preference is in the one list of src/deviceSettings.ts, so whatever acts on that list
 // acts on every preference. Only that module, and src/storage.ts, which keeps the browser preview's
-// profiles, may name a browser storage API or a key under the wallet's storage prefix, and every
+// profiles, may use browser storage. The shared transfer session names a key for an optional store
+// that the desktop wallet does not supply. Every
 // storage call of the two names its own key: the list's entry in deviceSettings.ts, the profiles'
 // key in storage.ts. So no other key is kept, and nothing clears the whole storage, which in the
 // browser preview holds the profiles. Comments count too: a source that mentions an API it does not
@@ -161,8 +162,13 @@ test("a keeper's call that names another key, or clears the storage, is caught",
   expect(strayCalls("src/deviceSettings.ts", "window.localStorage.clear(); window.localStorage.getItem(DEVICE_SETTINGS[setting]);")).toHaveLength(1);
 });
 
-test("only src/deviceSettings.ts and src/storage.ts name a browser storage API or a wallet key", () => {
-  expect(offenders(sources)).toEqual([]);
+test("only the two keepers access browser storage and the shared pending store stays disconnected", () => {
+  const shared = "src/shared/wallet-ops/transferSession.ts";
+  const key = "iceroot.wallet.pending.v1";
+  const declaration = sources[shared].indexOf("get #pendingKey(): string { return `" + key + ":");
+  expect(declaration).toBeGreaterThan(0);
+  expect(offenders(sources)).toEqual([`${shared}:${lineAt(sources[shared], declaration)}: ${key}`]);
+  expect(Object.keys(sources).filter(path => /\bpendingStore\b/.test(sources[path]))).toEqual([shared]);
 });
 
 test("every storage call of the two keepers names its own key", () => {
