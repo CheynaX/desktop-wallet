@@ -6,7 +6,7 @@
 import { ask, slotTime } from './chainReads';
 import type { AssetRelease } from './chainReads';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
-import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
+import { transactionFinality, type HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { formatCalendarDate, readCalendarMode, type CalendarMode } from './calendar';
 import { paidBlockHeights, readPayoutSources, type PayoutSource } from './blockPayout';
 
@@ -143,7 +143,8 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const ops = operationsOf(transaction, ticker).filter(op => op.type !== 'FEE');
   const feeText = asText(meta['fee'], '0');
   const fee = /^[0-9]{1,40}$/.test(feeText) ? BigInt(feeText) : 0n;
-  const finalized = typeof meta['finalized'] === 'boolean' ? meta['finalized'] : typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
+  const finality = transactionFinality(meta, found);
+  const finalized = typeof finality === 'boolean' ? finality : null;
   const mine = sender === viewer;
   const lines: ActivityLine[] = [];
   const line = (label: string, value: string, mono = false) => lines.push({ label, value, mono });

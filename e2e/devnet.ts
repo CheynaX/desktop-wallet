@@ -52,6 +52,7 @@ export async function serveNode(page: Page, net: Devnet, options: Options = {}) 
   await page.route(url => /\/api\//.test(url.pathname) && url.port !== new URL(page.url() || "http://127.0.0.1").port, async (route: Route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    expect(request.postDataJSON(), "the unconfigured devnet does not accept a history version").not.toHaveProperty("history_version");
     const url = new URL(request.url());
     seen.push(`${url.hostname}:${url.port}${url.pathname}`);
     const real = url.hostname === ALIAS_HOST ? ports.get(Number(url.port)) : null;

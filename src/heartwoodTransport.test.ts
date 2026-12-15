@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ChainError, MAX_ANSWER_BYTES, nodePost } from "./heartwood";
 import { errorText, isNodeFailure } from "./network";
 import { reconnectDelay } from "./lifecycle";
+import required from "./test/fixtures/sealed-v1/error-history-version-required.json";
+import unknown from "./test/fixtures/sealed-v1/error-unknown-field.json";
 
 const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
@@ -118,4 +120,17 @@ test("both sentences are node failures, and an answer that is too large or not U
   const large = await nodePost(BASE, "/network/status", {}).catch((reason: unknown) => reason);
   expect(large).toMatchObject({ code: "unavailable", message: "The network is unavailable. Try again in a moment." });
   expect((large as ChainError).details).not.toHaveProperty("reason");
+});
+
+test.each([required, unknown])("both transports retain $details.refusal without displaying node text", async error => {
+  for (const native of [true, false]) {
+    bridge.native = native;
+    const body = JSON.stringify(error);
+    if (native) bridge.invoke.mockResolvedValueOnce({ status: 400, headers: [], body: bytes(body) });
+    else vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(body, { status: 400 })));
+    await expect(nodePost(BASE, "/search/transactions", {})).rejects.toMatchObject({
+      code: "refused", message: "The node refused the request.",
+      details: { status: 400, apiCode: error.code, nodeCode: error.message, ...error.details },
+    });
+  }
 });

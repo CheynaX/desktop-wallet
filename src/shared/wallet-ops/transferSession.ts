@@ -18,8 +18,8 @@ import type { DraftExtras, PqLink, StateReader, TransactionPreview, TransferEntr
 import { watchFinality } from './finalityWatch.ts';
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
 import type { WalletPlatform } from './platform.ts';
-import { requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
-import type { OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
+import { exactAmount, requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
+import type { Asset, OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
 import { nativeTicker } from './ticker.ts';
 
 /**
@@ -44,6 +44,7 @@ type TransactionReview = {
 };
 type PermissionReview = { readonly kind: 'permission'; readonly draft: number; readonly preview: PermissionPreview; readonly shown?: never };
 export type Review = (TransactionReview | PermissionReview) & { readonly form: string };
+type FeeCheck = (fee: bigint) => Promise<void>;
 type DraftContext = { readonly key: number; readonly pin: TrustedChain; readonly link: PqLink };
 
 /** A sent transaction: `total` is the amount that left the account, written in `ticker` (the network's coin as the wallet shows it). */
@@ -83,6 +84,8 @@ export type SessionDeps = {
   readonly addressCheck: (text: string) => string | null;
   readonly reader: StateReader | null;
   readonly onSent?: () => void;
+  /** Persistent storage for public transaction IDs, when supplied by the host. */
+  readonly pendingStore?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 };
 
 /**
@@ -118,7 +121,30 @@ export class TransferSession {
   constructor(deps: SessionDeps) {
     this.#deps = deps;
     // An earlier try that may have reached the node is still unsettled in a new session.
-    if (UNRESOLVED.has(keyOf(deps.wallet.address, deps.pin))) this.#view = { ...this.#view, unknown: true };
+    if (this.#pending()) this.#view = { ...this.#view, unknown: true };
+  }
+
+  get #pendingKey(): string { return `iceroot.wallet.pending.v1:${keyOf(this.#deps.wallet.address, this.#deps.pin)}`; }
+
+  #pending(): string | undefined {
+    const { wallet, pin, pendingStore } = this.#deps;
+    const cached = unresolvedSend(wallet.address, pin);
+    if (cached || !pin || !pendingStore) return cached;
+    try {
+      const id = pendingStore.getItem(this.#pendingKey);
+      return id && /^[0-9a-f]{64}$/.test(id) ? id : undefined;
+    } catch { return undefined; }
+  }
+
+  #savePending(id: string | undefined): void {
+    const { wallet, pin, pendingStore } = this.#deps;
+    if (id) holdUnresolved(wallet.address, id, pin);
+    else settleUnresolved(wallet.address, undefined, pin);
+    if (!pin || !pendingStore) return;
+    try {
+      if (id) pendingStore.setItem(this.#pendingKey, id);
+      else pendingStore.removeItem(this.#pendingKey);
+    } catch { /* The in-memory warning is still available until the app closes. */ }
   }
 
   get view(): SessionView { return this.#view; }
@@ -152,7 +178,7 @@ export class TransferSession {
   }
 
   /** Builds a draft natively and keeps it only if its preview was checked and can be shown. */
-  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>): Promise<void> {
+  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>, checkFee?: FeeCheck): Promise<void> {
     return this.#step(async () => {
       let draft: number | null = null;
       try {
@@ -160,6 +186,7 @@ export class TransferSession {
         const { pin } = this.#deps;
         if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
         const key = await this.#deps.keyHandle();
+        if (this.#closed) return;
         if (key === undefined) throw new PqError('KeyReleased', 'The wallet is locked. Enter its password again.');
         if (!this.#link) {
           const opened = await openLink(this.#deps.platform, this.#deps.profileId);
@@ -168,6 +195,10 @@ export class TransferSession {
         }
         const review = await build({ key, pin, link: this.#link }, (handle) => { draft = handle; });
         if (this.#closed) return;
+        if (checkFee && review.kind === 'transaction') {
+          await checkFee(BigInt(review.preview.fee));
+          if (this.#closed) return;
+        }
         this.#set({ stage: 'review', review: { ...review, form } });
         draft = null;
       } catch (reason) {
@@ -180,7 +211,8 @@ export class TransferSession {
 
   async #transaction(draft: number, preview: TransactionPreview, details: OperationReview, sum?: string): Promise<TransactionReview> {
     if (!/^[a-f0-9]{64}$/.test(preview.id) || !/^[0-9]{1,39}$/.test(preview.nonce)
-      || !/^[0-9]{1,39}$/.test(preview.fee) || preview.fee !== preview.feeFloor
+      || typeof preview.fee !== 'string' || !/^(0|[1-9][0-9]{0,38})$/.test(preview.fee)
+      || preview.fee !== preview.feeFloor || BigInt(preview.fee) >= (1n << 128n)
       || typeof preview.network !== 'string') {
       throw new Error('The fee, nonce or transaction id could not be verified. Nothing was signed.');
     }
@@ -191,7 +223,31 @@ export class TransferSession {
     return { kind: 'transaction', draft, preview, shown: { sum: paid, fee, floor, total }, details };
   }
 
-  prepare(entries: readonly TransferEntry[], memo: string): Promise<void> {
+  /**
+   * Quote one output through the normal unsigned builder. Each wire output is exactly 32 address bytes
+   * and 16 amount bytes. One base unit avoids overflow, and the wallet address works before a recipient
+   * is entered. Only the actual transfer can reach this session's review.
+   */
+  async transferFee(recipient: string, memo: string, asset?: Asset, signal?: AbortSignal): Promise<bigint> {
+    if (this.#closed || signal?.aborted) throw new Error('Transfer cancelled.');
+    const probe = new TransferSession(this.#deps);
+    const cancel = () => { void probe.close(); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    const entries = [{ recipient: recipient.trim() || this.#deps.wallet.address, amount: exactAmount(1n, asset?.decimals ?? 18) }];
+    try {
+      if (asset) await probe.prepareOperation({ kind: 'asset-transfer', asset, entries, memo });
+      else await probe.prepare(entries, memo);
+      const { review, error } = probe.view;
+      if (review?.kind !== 'transaction') throw new Error(error || 'The transfer fee could not be verified.');
+      return BigInt(review.preview.fee);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      await probe.editDetails();
+      await probe.close();
+    }
+  }
+
+  prepare(entries: readonly TransferEntry[], memo: string, checkFee?: FeeCheck): Promise<void> {
     return this.#prepare(formKey(entries, memo), memo, async ({ link, key, pin }, hold) => {
       const outputs = await transferOutputs(this.#deps.platform, entries, this.#deps.addressCheck, this.#ticker);
       const made = await draftTransfer(this.#deps.platform, link.link, key, outputs, memo);
@@ -207,10 +263,10 @@ export class TransferSession {
         title: `Transfer of ${this.#ticker}`, rootDebit: sum, rows: transferRows(lines, payments, this.#ticker),
         amount: { label: 'TRANSFER AMOUNT', value: paid, symbol: this.#ticker, native: true },
       }, paid);
-    });
+    }, checkFee);
   }
 
-  prepareOperation(form: OperationForm): Promise<void> {
+  prepareOperation(form: OperationForm, checkFee?: FeeCheck): Promise<void> {
     const { wallet, addressCheck } = this.#deps;
     return this.#prepare(JSON.stringify(form), 'memo' in form ? form.memo : '', async ({ link, key, pin }, hold) => {
       if (form.kind === 'name-authorization') {
@@ -229,7 +285,7 @@ export class TransferSession {
         return this.#transaction(draft, preview, { ...details, amount: { label: 'BURN AMOUNT', value: burned, symbol: this.#ticker, native: true } }, burned);
       }
       return this.#transaction(draft, preview, details);
-    });
+    }, checkFee);
   }
 
   /** Prepares a transaction of the host's own (`DraftRequest`); `form` is the one text of everything the holder typed. */
@@ -308,9 +364,12 @@ export class TransferSession {
   async #send(id: string, from: TransactionReview): Promise<void> {
     const handle = this.#signed;
     if (handle === null || !this.#link) return;
+    const previous = this.#pending();
+    // Record the ID before submitting so a restart during the request also leaves a warning.
+    this.#savePending(id);
     this.#set({ status: 'Sending to the network…' });
     const done = () => {
-      UNRESOLVED.delete(keyOf(this.#deps.wallet.address, this.#deps.pin));
+      if (this.#pending() === id) this.#savePending(undefined);
       this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, fee: from.shown.fee, ticker: nativeTicker(from.preview), ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
       this.#deps.onSent?.();
       this.#watch();
@@ -325,22 +384,21 @@ export class TransferSession {
         this.#signed = null;
         await releaseSigned(this.#deps.platform, handle);
         done();
-      } else if (sendNeedsNewDraft(reason)) {
-        this.#signed = null;
-        await releaseSigned(this.#deps.platform, handle);
-        const earlier = this.#view.unknown;
-        const maybe = earlier || sendOutcomeUnknown(reason);
-        if (maybe) UNRESOLVED.set(keyOf(this.#deps.wallet.address, this.#deps.pin), id);
-        await this.#dropReview(null);
-        // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays,
-        // for this review, the next one and a new session after a lock.
-        this.#set({ unknown: maybe, error: keepUncertainty(pqErrorText(reason, 'The network did not take the transaction.', this.#ticker), maybe) });
       } else {
-        // The signed transaction is kept: sending the same one again cannot apply it twice. A later failed try
-        // never erases that an earlier one got no answer: the uncertainty stays until it is settled.
-        const earlier = this.#view.unknown;
-        if (earlier || sendOutcomeUnknown(reason)) UNRESOLVED.set(keyOf(this.#deps.wallet.address, this.#deps.pin), id);
-        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, 'The transaction could not be sent.', this.#ticker), earlier) });
+        const earlier = previous !== undefined || this.#view.unknown;
+        const unanswered = sendOutcomeUnknown(reason);
+        const maybe = earlier || unanswered;
+        if (!unanswered && this.#pending() === id) this.#savePending(previous);
+        if (sendNeedsNewDraft(reason)) {
+          this.#signed = null;
+          await releaseSigned(this.#deps.platform, handle);
+          await this.#dropReview(null);
+          // A refused nonce can also follow a try that was admitted but went unanswered.
+          this.#set({ unknown: maybe, error: keepUncertainty(pqErrorText(reason, 'The network did not take the transaction.', this.#ticker), maybe) });
+        } else {
+          // Retrying the same signed transaction cannot apply it twice.
+          this.#set({ kept: true, unknown: maybe, error: keepUncertainty(pqErrorText(reason, 'The transaction could not be sent.', this.#ticker), earlier) });
+        }
       }
     }
   }

@@ -15,7 +15,7 @@
 
 import { PqError } from "./errors.ts";
 import type { WalletPlatform } from "./platform.ts";
-import { ROOT_TOKEN } from "./heartwood.ts";
+import { ChainError, ROOT_TOKEN } from "./heartwood.ts";
 import { refusalIsAdmission, refusalIsFresh } from "./pqSentences.ts";
 import { NATIVE_SYMBOL } from "./ticker.ts";
 
@@ -249,13 +249,18 @@ const stateOf = (found: StateEntry): TxState => {
 
 /**
  * Reads once where transaction `id` of `address` stands: not found, in a block, or final. The indexer is asked for the
- * id itself, so an account with many newer transactions is no problem. A reader without that lookup, an indexer that
- * does not answer it, or an answer that does not hold the id falls back to reading up to 4 history pages (100 entries).
+ * id itself, so an account with many newer transactions is no problem. A reader without lookup support or one that
+ * ignores the filter falls back to reading up to 4 history pages (100 entries).
  */
 export async function transactionState(reader: StateReader, address: string, id: string): Promise<TxState> {
   if (typeof reader.lookup === "function") {
     let entries: readonly StateEntry[] | null = null;
-    try { entries = await reader.lookup(address, id); } catch { /* an indexer without the lookup: read the history */ }
+    try {
+      entries = await reader.lookup(address, id);
+    } catch (error) {
+      // A refused or unreadable lookup fails this check. The watch can try again on its next tick.
+      if (error instanceof ChainError) throw error;
+    }
     if (entries !== null) {
       const found = entries.find(entry => entry.id === id);
       if (found) return stateOf(found);
