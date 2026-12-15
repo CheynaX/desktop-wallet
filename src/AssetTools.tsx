@@ -6,7 +6,7 @@
 import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
 import { errorText } from "./network";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
+import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
 import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -213,15 +213,19 @@ function DocumentFlow({ info, ...props }: DataProps & { info: AssetInfo }) {
   const [hash, setHash] = useState(info.metadata?.contentHash ?? "");
   const [remove, setRemove] = useState(false);
   const [memo, setMemo] = useState("");
+  // The form starts with the document the asset has: that is not a mistake, so the sentence about it waits for an edit.
+  const [edited, setEdited] = useState(false);
   const problem = remove ? null : metadataProblem(uri, hash) ?? metadataUnchangedProblem(info.metadata, uri, hash);
+  const unchanged = !remove && info.metadata !== null && problem === METADATA_UNCHANGED;
   return <RequestFlow {...props} title={`Document of ${safe(info.symbol)}`} form={{ uri, hash, remove, memo }} ready={remove ? info.metadata !== null : uri.trim() !== "" && !problem}
     make={() => assetMetadataRequest(props.operations.platform, ref(info), uri, hash, remove, memo)}>
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
     <label className="operation-choice"><input type="checkbox" checked={remove} onChange={event => setRemove(event.target.checked)} /><span>Remove the document pointer</span></label>
     {!remove && <>
-      <Field label="Document address" value={uri} onChange={setUri} placeholder="https://example.org/asset.json" />
-      <Field label="Document content hash" value={hash} onChange={setHash} mono maxLength={64} />
-      {problem && <p className="flow-error" role="alert">{problem}</p>}
+      <Field label="Document address" value={uri} onChange={value => { setEdited(true); setUri(value); }} placeholder="https://example.org/asset.json" />
+      <Field label="Document content hash" value={hash} onChange={value => { setEdited(true); setHash(value); }} mono maxLength={64} />
+      {problem && !(unchanged && !edited) && <p className="flow-error" role="alert">{problem}</p>}
+      {unchanged && !edited && <p className="flow-note">Enter a new address or hash.</p>}
     </>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;

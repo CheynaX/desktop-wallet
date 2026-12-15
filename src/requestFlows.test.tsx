@@ -626,11 +626,14 @@ test("changing the document of an asset to the one it has is stopped on the Deta
   fireEvent.click(await screen.findByRole("button", { name: "Change the document" }));
   const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
   const sentence = "The document of this asset is already the one entered.";
-  // Opened with the document it has: nothing to change yet.
-  expect(screen.getByRole("alert").textContent).toBe(sentence);
+  // Opened with the document it has: nothing to change yet, said as a hint, not as an error.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(sentence)).toBeNull();
+  expect(screen.getByText("Enter a new address or hash.")).toBeTruthy();
   expect(review.disabled).toBe(true);
-  // The same address with the hash in capitals is the same document.
+  // The same address with the hash in capitals is the same document: an edit that leaves both parts as they were is the error sentence.
   fireEvent.change(screen.getByLabelText("Document content hash"), { target: { value: "AB".repeat(32) } });
+  expect(screen.queryByText("Enter a new address or hash.")).toBeNull();
   expect(screen.getByRole("alert").textContent).toBe(sentence);
   expect(review.disabled).toBe(true);
   // Spaces around the address do not make it another one.

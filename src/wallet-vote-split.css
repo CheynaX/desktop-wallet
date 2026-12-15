@@ -1,11 +1,12 @@
 .wallet-vote { container-type: inline-size; }
 .vote-split {
   display: grid;
-  grid-template-columns: clamp(184px, 24cqi, 255px) 1fr;
+  grid-template-columns: 210px 1fr;
   align-items: center;
-  gap: clamp(18px, 4cqi, 52px);
+  gap: 32px;
   padding-block: 6px;
 }
+@supports (width: 1cqi) { .vote-split { grid-template-columns: clamp(184px, 24cqi, 255px) 1fr; gap: clamp(18px, 4cqi, 52px); } }
 .split-chart { position: relative; }
 .split-chart svg { display: block; width: 100%; overflow: visible; }
 .split-total {
@@ -19,10 +20,11 @@
   pointer-events: none;
 }
 .split-total strong {
-  font-size: clamp(26px, 3.1cqi, 38px);
+  font-size: 30px;
   line-height: 1.12;
   letter-spacing: -.04em;
 }
+@supports (width: 1cqi) { .split-total strong { font-size: clamp(26px, 3.1cqi, 38px); } }
 .split-total span {
   max-width: 100%;
   color: var(--muted);
