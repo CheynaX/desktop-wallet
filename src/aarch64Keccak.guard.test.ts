@@ -21,6 +21,12 @@ const childModule: string = "node:child_process";
 const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
 const os: NodeOs = await import(/* @vite-ignore */ osModule);
 const child: NodeChild = await import(/* @vite-ignore */ childModule);
+const processModule: string = "node:process";
+const nodeProcess: { platform: string } = await import(/* @vite-ignore */ processModule);
+
+// The shell guard is a Bash script, so its integration test needs Bash on PATH. Native Windows development
+// environments do not provide it; the TypeScript assertion above still checks the Cargo setting there.
+const hasBash: boolean = nodeProcess.platform !== "win32";
 
 const up: string = "../";
 const root = new URL(up, import.meta.url);
@@ -42,7 +48,7 @@ test("Cargo sets portable Keccak in the aarch64 target table", () => {
   expect(hasPortableKeccak(text.replace('target_arch = "aarch64"', 'target_arch = "x86_64"'))).toBe(false);
 });
 
-test("the shell guard rejects a copy with the rustflags line removed", () => {
+test.skipIf(!hasBash)("the shell guard rejects a copy with the rustflags line removed", () => {
   const script = "scripts/check-aarch64-keccak.sh";
   const run = (...args: string[]) => child.spawnSync("bash", [script, ...args], { cwd: root, encoding: "utf8" });
   const actual = run();

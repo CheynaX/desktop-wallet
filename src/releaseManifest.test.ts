@@ -106,7 +106,15 @@ test("write refuses what a release must not list", () => {
   const { where, paths } = folder({ "a.bin": "a", "empty.bin": "" });
   const [a, empty] = paths as [string, string];
   const outside = folder({ "b.bin": "b" }, "elsewhere").paths[0]!;
-  fs.symlinkSync(a, path.join(where, "link.bin"));
+  // Creating a symbolic link needs a privilege that a native Windows account may not have (EPERM). When it is
+  // missing, only the link case is left out; every other refusal below still runs.
+  let canLink = true;
+  try {
+    fs.symlinkSync(a, path.join(where, "link.bin"));
+  } catch (error) {
+    if ((error as { code?: string }).code !== "EPERM") throw error;
+    canLink = false;
+  }
   const write = (platform: string, files: string[], extra: string[] = []) => run(["write", "--platform", platform, "--out", where, ...extra, ...files]);
   const identity = ["--identity", "Signer"];
   const refusals: [string, ReturnType<typeof run>][] = [
@@ -114,7 +122,7 @@ test("write refuses what a release must not list", () => {
     ["an unknown platform", write("beos", [a], identity)],
     ["a file outside the folder", write("windows", [outside], identity)],
     ["an empty file", write("windows", [empty], identity)],
-    ["a link", write("windows", [path.join(where, "link.bin")], identity)],
+    ...(canLink ? [["a link", write("windows", [path.join(where, "link.bin")], identity)] as [string, ReturnType<typeof run>]] : []),
     ["a file listed twice", write("windows", [a, a], identity)],
     ["a missing file", write("windows", [path.join(where, "missing.bin")], identity)],
     ["a name that is the checksum file", write("windows", [(() => { fs.writeFileSync(path.join(where, "SHA256SUMS"), "x"); return path.join(where, "SHA256SUMS"); })()], identity)],
