@@ -1167,7 +1167,7 @@
   },
   "vendored": {
     "root": "vendor/iceroot-sdk",
-    "files": 506,
-    "digest": "a4e6b6d9b811749010c41ffbd14986dbc57bb5d099a2e8484d0a72c2048817fd"
+    "files": 510,
+    "digest": "7eeb75aa830d01ba42b2b28786776a9f1ad7d5dda193a786a9dc26ffa78a5f19"
   }
 }

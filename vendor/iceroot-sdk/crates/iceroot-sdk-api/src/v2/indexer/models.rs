@@ -42,6 +42,17 @@ pub struct EventRange {
     pub newest_id: u64,
 }
 
+/// History cleanup progress. A matching index snapshot may still serve reads during cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sealing {
+    /// Highest block sealed by the primary.
+    pub primary_cursor: u64,
+    /// Highest block processed by the index.
+    pub index_cursor: u64,
+    /// Number of heights the index has yet to process.
+    pub lag: u64,
+}
+
 /// `/indexer/status`: the chain the indexer is bound to and how far it has come.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexerStatus {
@@ -65,6 +76,9 @@ pub struct IndexerStatus {
     pub events: Option<EventRange>,
     /// The indexer's software version.
     pub software_version: String,
+    /// Cleanup progress when the indexer reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealing: Option<Sealing>,
 }
 
 /// How the conditions of a transaction search combine.
@@ -894,7 +908,8 @@ pub struct SnapshotValidator {
     /// The rank at the latest snapshot; absent when not ranked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,
-    /// Whether it holds a seat.
+    /// Membership in the effective roster, independent of the optional vote rank.
+    /// For older indexers reporting the cutoff, cross-check the current relay roster.
     pub seated: bool,
     /// Seconds seated inside the 30-day window.
     pub seated_seconds: u64,

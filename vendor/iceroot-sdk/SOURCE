@@ -1,21 +1,16 @@
 The IceRoot SDK's Tauri plugin, the SDK crates it needs and the node's key crates, copied so that
 this repository builds on its own (no path outside the repository, no git dependency).
 
-source: the SDK repository sdk-rust (https://github.com/iceroot-network/sdk-rust), branch all-tx-types-1210 (pull request #12
-        into dev: builders, read-back and bindings for every user transaction type of protocolVersion 2),
-        commit 6b7d6db20fb293431bf6e33f800bd6c3795036d4 "wasm: the browser build test is for the native run only"
-        (the branch tip when this was copied; the earlier copy was be1e602b1133a59b19e4e9d7eff61b8387591cae of the
-        private source). It adds to the plugin the commands of the asset group (asset creation and metadata, the
-        authority operations, the burn and the exit of an asset, time-locked transfers and claims, hash-locked
-        transfers, claims and refunds, swaps and their offers, the checks before building, the burn minimum), the
-        key operations (second key, key rotation, multisig), the signer of an account (`id_account_signer`) and,
-        behind the bindings' feature `validator-builders` (on for this plugin only on a desktop target), the
-        validator's own builders (register, update, resign, share declaration). The desktop build uses the
-        plugin's default features and keeps the desktop keystore preset. Nothing was compared with a node of the
-        SDK's main branch: the hash is the pin of this copy.
-        Updated by copying the paths below again from that commit and redoing the edits below.
-node crates: vendor/heartwood is the SDK's own mirror of the node's crypto and primitives crates (the frozen core,
-        the commit recorded in vendor/heartwood/SOURCE), with the node's LICENSE and NOTICE; its sources are copied
+Source: https://github.com/iceroot-network/sdk-rust
+Commit: 48799ee54e200979dbb6897c74f9e620a2d2ab6e
+Version: 0.1.0
+
+This revision supports history v1 on nodes that advertise it. It keeps the original request
+format on unconfigured nodes. The desktop build uses the plugin's default features and
+desktop keystore preset.
+
+node crates: vendor/heartwood is the SDK's own mirror of the node's crypto and primitives crates (the commit
+        recorded in vendor/heartwood/SOURCE), with the node's LICENSE and NOTICE; its sources are copied
         unchanged (the SDK no longer mirrors the finality crate, so it is no longer here). The other twelve directories
         under vendor/ are the crates that decide whether an ML-DSA-65 signature is valid, byte for byte as the SDK
         commits them.
@@ -35,8 +30,8 @@ validator key files: vendor/heartwood-keystore and vendor/heartwood-memlock are 
 
 Copied: crates/{iceroot-keystore, iceroot-sdk, iceroot-sdk-api, iceroot-sdk-bindings,
 iceroot-sdk-core, iceroot-sdk-id, iceroot-vote, tauri-plugin-iceroot}, vendor/ (the twelve consensus
-crates, vendor/heartwood/packages/{crypto,primitives}, the one spec file the crypto crate
-includes), the workspace manifest Cargo.toml (which the member crates inherit from), LICENSE, NOTICE.
+crates, vendor/heartwood/packages/{crypto,primitives}, the embedded spec file and the mirror's
+MANIFEST.sha256), the workspace manifest Cargo.toml (which the member crates inherit from), LICENSE, NOTICE.
 
 Left out: every Cargo.lock and .cargo_vcs_info.json (this repository's src-tauri/Cargo.lock locks the
 build), vendor/MANIFEST.sha256 (it lists those files), Cargo.toml.orig, .codecov.yml, .gitignore and
@@ -95,14 +90,11 @@ Edits to the copied files:
   there). The Windows crates depend on windows-sys 0.61, which src-tauri/Cargo.lock already holds.
 - crates/tauri-plugin-iceroot/src/link.rs preserves an optional validator name or verified network
   address on validator_offline refusals and tests which details reach the wallet.
-  Nothing else in the sources is changed from the SDK commit above.
-
-Check: from the SDK checkout at the commit above,
-  diff -r -x Cargo.lock -x .cargo_vcs_info.json -x tests -x examples -x benches <sdk>/crates/<crate> crates/<crate>
-shows only the manifest edits and the deletions listed here; the same for vendor/<crate>. The digest of the whole
-tree is pinned in src/native-pins.json ("vendored"), so any change to it is a reviewed change of that file.
-Updating: copy again from a newer SDK commit, redo the edits above, update this file and the pin.
 - Desktop adds a Rust-only portal_sign_in helper to crates/tauri-plugin-iceroot/src/lib.rs.
   It requires a pinned Testnet profile, checks the site, key, address and times with the SDK
   sign-in parser, asks the native host for confirmation, then signs and verifies only that message.
   No general message-signing command or plugin permission is exposed.
+
+Check the upstream files against the commit above, retaining the desktop edits listed here.
+Run sha256sum -c MANIFEST.sha256 in vendor/heartwood to check the complete node mirror.
+The native guard checks the file count and digest of this tree against src/native-pins.json.
