@@ -10,6 +10,7 @@ import { readDraft } from './shared/wallet-ops/pqSend';
 import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
+import { sentenceFor } from './pqSentences';
 import { readAssetInfo, readLock } from './chainReads';
 import type { AssetRelease } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
@@ -145,6 +146,15 @@ export function metadataProblem(uri: string, hash: string): string | null {
   if (!/^(https|ipfs):\/\/[\x21-\x7e]+$/.test(u) || u.length > METADATA_URI_MAX) return `The address of the document starts with https:// or ipfs://, uses only visible ASCII characters without spaces, and is at most ${METADATA_URI_MAX} characters, such as https://example.org/asset.json.`;
   if (!isId(h.toLowerCase())) return 'The content hash is 64 digits, 0 to 9 and a to f.';
   return null;
+}
+
+/** The sentence the network gives when a document change names the document the asset already has. */
+export const METADATA_UNCHANGED = sentenceFor('NotSent', { refusal: 'metadata_unchanged' }, 'send') ?? 'The document of this asset is already the one entered.';
+
+/** Whether the document entered is the one `current` already names (the network refuses such a change), compared as it would be written: the address as typed, the hash in lower case. Null when it differs. */
+export function metadataUnchangedProblem(current: { readonly uri: string; readonly contentHash: string } | null, uri: string, hash: string): string | null {
+  if (current === null || uri.trim() === '' || hash.trim() === '') return null;
+  return current.uri === uri.trim() && current.contentHash.toLowerCase() === hash.trim().toLowerCase() ? METADATA_UNCHANGED : null;
 }
 
 /** A new native asset whose authority is this account; listed recipients receive their amounts at issuance and the creator receives the remainder plus any explicit self-allocation. */

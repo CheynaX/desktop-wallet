@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { VotePage, voteGuidance } from "./VotePage";
+import { VotePage, voteGuidance, voteMinimum } from "./VotePage";
 import { toPqError } from "./pqKeys";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { addressFor } from "./test/addresses";
@@ -200,7 +200,7 @@ test("the picker finds validators by name or address, counts the choice and says
 test("voteGuidance names the number missing or in excess", () => {
   const rules = { minEntries: 20, maxEntries: 25, maxBasisPointsPerValidator: 500 };
   expect(voteGuidance(18, rules, "x")).toBe("Select 2 more.\nMinimum 20 validators needed.");
-  expect(voteGuidance(0, { ...rules, minEntries: 1 }, "x")).toBe("Select 1 more.\nMinimum 1 validator needed.");
+  expect(voteGuidance(0, { ...rules, minEntries: 1, maxBasisPointsPerValidator: 10_000 }, "x")).toBe("Select 1 more.\nMinimum 1 validator needed.");
   expect(voteGuidance(27, rules, "x")).toBe("Review needs at most 25 validators: remove 2.");
   expect(voteGuidance(20, rules, null)).toBeNull();
   expect(voteGuidance(20, rules, "Each validator can receive at most 5% of your vote. Choose more validators.")).toBe("Each validator can receive at most 5% of your vote. Choose more validators.");
@@ -317,4 +317,60 @@ test.each(["Vote for validators", "Withdraw vote"])("a failed re-read keeps %s o
   expect(alder.checked).toBe(false);
   fireEvent.click(alder);
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^balsam/ }).checked).toBe(false);
+});
+
+test("the least number of validators comes from the rules, never from a fixed number", () => {
+  const rules = (maxBasisPointsPerValidator: number, minEntries = 1) => ({ minEntries, maxEntries: 100, maxBasisPointsPerValidator });
+  expect(voteMinimum(rules(500))).toBe(20);
+  expect(voteMinimum(rules(400))).toBe(25);
+  expect(voteMinimum(rules(3000))).toBe(4);
+  expect(voteMinimum(rules(5000))).toBe(2);
+  expect(voteMinimum(rules(10_000))).toBe(1);
+  // A cap that does not divide 10000 rounds up, and the network's own minimum still counts when it is larger.
+  expect(voteMinimum(rules(750))).toBe(14);
+  expect(voteMinimum(rules(500, 30))).toBe(30);
+  expect(voteMinimum(rules(0, 3))).toBe(3);
+  expect(voteGuidance(7, rules(500), "x")).toBe("Select 13 more.\nMinimum 20 validators needed.");
+  expect(voteGuidance(7, rules(400), "x")).toBe("Select 18 more.\nMinimum 25 validators needed.");
+});
+
+test("the picker says how many validators the share cap asks for, with live progress, and marks a share above the cap", async () => {
+  const names = Array.from({ length: 24 }, (_, index) => `validator${String.fromCharCode(97 + index)}`);
+  const wide = {
+    rules: { minEntries: 1, maxEntries: 25, maxBasisPointsPerValidator: 500 },
+    validators: names.map(name => ({ name, address: `address of ${name}` })),
+    identity: { vote: [], validator: false, nonce: 1n, name: null },
+  };
+  const { props } = testOperationScreen({ kind: "vote", operation: { entries: [] } });
+  props.operations.votingOptions.mockResolvedValue(wide);
+  const { container } = render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  const minimum = () => container.querySelector(".vt-minimum");
+  const share = () => screen.getByText("Draft share per validator").nextElementSibling as HTMLElement;
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  expect(minimum()?.textContent).toBe("Select at least 20 validators0 / 20");
+  const boxes = screen.getAllByRole<HTMLInputElement>("checkbox", { name: /^validator/ });
+  expect(boxes).toHaveLength(24);
+  for (const box of boxes.slice(0, 7)) fireEvent.click(box);
+  // Under the Selected validators counter, in step with the choice.
+  expect(screen.getByText("Selected validators").parentElement?.contains(minimum())).toBe(true);
+  expect(minimum()?.textContent).toBe("Select at least 20 validators7 / 20");
+  expect(minimum()?.getAttribute("data-met")).toBe("false");
+  expect(share().className).toBe("vt-share-over");
+  expect(share().title).toBe("One validator can receive at most 5% of your vote.");
+  expect(review.disabled).toBe(true);
+  expect(screen.getByText(/Select 13 more/)).toBeTruthy();
+  for (const box of boxes.slice(7, 19)) fireEvent.click(box);
+  expect(minimum()?.textContent).toBe("Select at least 20 validators19 / 20");
+  expect(share().className).toBe("vt-share-over");
+  fireEvent.click(boxes[19]!);
+  expect(minimum()?.textContent).toBe("At least 20 validators selected20 / 20");
+  expect(minimum()?.getAttribute("data-met")).toBe("true");
+  expect(share().className).toBe("");
+  expect(share().title).toBe("");
+  expect(share().textContent).toBe("5.00%");
+  expect(review.disabled).toBe(false);
+  fireEvent.click(boxes[20]!);
+  expect(minimum()?.textContent).toBe("At least 20 validators selected20 / 20");
+  expect(review.disabled).toBe(false);
 });
