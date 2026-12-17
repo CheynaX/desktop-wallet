@@ -1617,11 +1617,13 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
   const [showMore, setShowMore] = useState(false);
   const proposalReason = useId();
   const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
+  const held = new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id));
   const displayBalance = (id?: string) => {
     if (state.hideBalances) return "••••";
     if (!net || !data) return "Balance unavailable";
     if (id && data.unreadable.some(item => item.ref.id === id)) return "Not an address of this network";
-    const wallets = id ? data.wallets.filter(wallet => wallet.ref.id === id) : data.wallets;
+    // The total counts the wallets from a recovery phrase only, as the Overview does: a tracked address is not the holder's money.
+    const wallets = id ? data.wallets.filter(wallet => wallet.ref.id === id) : data.wallets.filter(wallet => held.has(wallet.ref.id));
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const account = data?.wallets.find(row => row.ref.id === selected?.id);
@@ -1710,7 +1712,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
       <Avatar avatarId={state.avatarId} name={state.profileName} hideName={state.hideName} />
       <div>
         <h2>{state.hideName ? "Welcome back" : `Hello, ${state.profileName}.`}</h2>
-        <p>Total balance <strong>{displayBalance()}</strong></p>
+        <p>Total balance <strong>{displayBalance()}</strong>{!state.hideBalances && state.profiles.some(profile => profile.kind !== "phrase") && <small> Tracked addresses are not counted.</small>}</p>
       </div>
       <div className="wallet-greeting-actions">
         <button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button>
