@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import { ChainError, HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import { errorText } from "./network";
 import { RECORDED, RELAY_BASE, replay, type Call } from "./test/heartwoodReplay";
 import { readVotingValidators } from "./validatorReads";
 import { refusedVote } from "./voteAttestation";
@@ -69,4 +70,58 @@ test.each([{ enforced: false }, new Error("Unavailable")])("ranking is the fallb
   });
   const validators = await readVotingValidators(new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post));
   expect(validators.map(item => item.noAttestation)).toEqual([true, false]);
+});
+
+const attested = (name: string) => ({ name, address: name, status: "active", ranking: { round: 12, seated: false }, attestation: { round: 12, software_version: "1.0" } });
+const nameAt = (index: number) => [1000, 100, 10, 1].map(unit => "abcdefghij"[Math.floor(index / unit) % 10]).join("");
+const readerFor = (post: ReturnType<typeof replay>["post"]) => new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post);
+const stopped = async (post: ReturnType<typeof replay>["post"]) => {
+  const error = await readVotingValidators(readerFor(post)).then(() => null, reason => reason);
+  expect(error).toBeInstanceOf(ChainError);
+  expect(errorText(error, "Could not read the voting rules and validators.")).toContain("validator list does not end");
+};
+
+test("a relay that keeps pointing on from an empty page is refused after one repeat, not read forever", async () => {
+  const { post, calls } = replay({ "/validator/list": ({ body }: Call) => ({ validators: [], next_offset: (body.offset as number) + 1 }) });
+  await stopped(post);
+  expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(1);
+});
+
+test("a page that adds no new name but points on ends the read with the message", async () => {
+  const { post, calls } = replay({ "/validator/list": ({ body }: Call) => ({ validators: [attested("alder")], next_offset: (body.offset as number) + 1 }) });
+  await stopped(post);
+  expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(2);
+});
+
+test("a cursor that does not move forward is refused", async () => {
+  const { post } = replay({ "/validator/list": { validators: [attested("alder")], next_offset: 0 } });
+  await stopped(post);
+});
+
+test("a page longer than the asked limit is refused", async () => {
+  const { post } = replay({ "/validator/list": { validators: Array.from({ length: 101 }, (_, index) => attested(nameAt(index))) } });
+  await stopped(post);
+});
+
+test("a relay with endless distinct names stops at the cap with a bounded number of requests", async () => {
+  const { post, calls } = replay({ "/validator/list": ({ body }: Call) => {
+    const offset = body.offset as number;
+    return { validators: Array.from({ length: 100 }, (_, index) => attested(nameAt(offset + index))), next_offset: offset + 100 };
+  } });
+  await stopped(post);
+  expect(calls.filter(call => call.route === "/validator/list").length).toBeLessThanOrEqual(21);
+});
+
+test("a repeated name keeps its first entry and a long honest list is read to its end", async () => {
+  const { post, calls } = replay({ "/validator/list": ({ body }: Call) => {
+    const offset = body.offset as number;
+    const page = Array.from({ length: 100 }, (_, index) => attested(nameAt(offset + index)));
+    return offset >= 1000
+      ? { validators: [{ ...attested(nameAt(0)), address: "other" }, ...page.slice(0, 49)] }
+      : { validators: page, next_offset: offset + 100 };
+  } });
+  const validators = await readVotingValidators(readerFor(post));
+  expect(validators).toHaveLength(1049);
+  expect(validators.filter(item => item.address === "other")).toHaveLength(0);
+  expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(11);
 });

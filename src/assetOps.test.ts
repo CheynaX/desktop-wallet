@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
-  CLAIM_MAX, keyRotateRequest, metadataProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
+  CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -379,4 +379,16 @@ test("the opening time of a lock follows the chosen display calendar and always 
   expect(unlockText(slot, release, "ifc")).toBe("2026-Dec-09 15:00 UTC");
   expect(unlockText(slot, undefined, "ifc")).toBe(`slot ${slot}`);
   expect(unlockText("x", release, "ifc")).toBe("?");
+});
+
+test("a document change that names the document the asset already has is told apart before it is built", () => {
+  const current = { uri: "https://example.org/a.json", contentHash: "ab".repeat(32) };
+  expect(METADATA_UNCHANGED).toBe("The document of this asset is already the one entered.");
+  expect(metadataUnchangedProblem(current, "https://example.org/a.json", "ab".repeat(32))).toBe(METADATA_UNCHANGED);
+  expect(metadataUnchangedProblem(current, " https://example.org/a.json ", " " + "AB".repeat(32))).toBe(METADATA_UNCHANGED);
+  expect(metadataUnchangedProblem(current, "https://example.org/b.json", "ab".repeat(32))).toBeNull();
+  expect(metadataUnchangedProblem(current, "https://example.org/a.json", "cd".repeat(32))).toBeNull();
+  expect(metadataUnchangedProblem(current, "", "")).toBeNull();
+  expect(metadataUnchangedProblem(current, "https://example.org/a.json", "")).toBeNull();
+  expect(metadataUnchangedProblem(null, "https://example.org/a.json", "ab".repeat(32))).toBeNull();
 });

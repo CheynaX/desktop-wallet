@@ -254,14 +254,15 @@ export function nextSteps(saved: SavedKeyFiles, address: string, network: string
   const consensus = baseName(saved.consensusFile);
   const node = baseName(saved.nodeFile);
   const directory = `~/.config/heartwood/${net}`;
+  const serviceOptions = `--network ${net} --passphrase-file <absolute-path-to-owner-only-file>`;
   const firstBlock = {
     firstService: [
-      `heartwood service install --role forger --never-signed ${address} --network ${net}`,
+      `heartwood service install --role forger --never-signed ${address} ${serviceOptions}`,
       `systemctl --user daemon-reload && systemctl --user enable --now heartwood-${net}-forger.service`,
     ].join("\n"),
     afterFirstBlock: [
       `heartwood doctor --network ${net} --check forger.signing-record --validator ${address}`,
-      `heartwood service install --role forger --network ${net}`,
+      `heartwood service install --role forger ${serviceOptions}`,
       `systemctl --user daemon-reload && systemctl --user restart heartwood-${net}-forger.service`,
     ].join("\n"),
     firstRun: `heartwood forger run --never-signed ${address} --network ${net}`,

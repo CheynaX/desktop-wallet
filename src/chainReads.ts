@@ -4,7 +4,7 @@
 // transaction. Reads only: nothing here signs or sends. Each answer is read by shape and refused when it does not fit
 // (a `ChainError`), as the shared reader does.
 
-import { ChainError } from './shared/wallet-ops/heartwood';
+import { ChainError, postRead } from './shared/wallet-ops/heartwood';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 
 type Json = Record<string, unknown>;
@@ -23,7 +23,7 @@ export async function ask(reader: HeartwoodReader, to: 'relay' | 'indexer', rout
   if (reader.networkName === null) await reader.configuration();
   const base = to === 'relay' ? reader.target.relay : reader.target.indexer;
   if (base === null) throw new ChainError('unavailable', 'No indexer address is set for this network.');
-  return rec(await reader.post(base, route, { network_identifier: { blockchain: 'iceroot', network: reader.networkName ?? '' }, ...extra }), route);
+  return rec(await postRead(reader.post, base, route, { network_identifier: { blockchain: 'iceroot', network: reader.networkName ?? '' }, ...extra }), route);
 }
 
 // ---- the network's facts ------------------------------------------------------------------------

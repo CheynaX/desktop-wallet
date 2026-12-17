@@ -21,6 +21,10 @@ test("the picker offers Mainnet (not live), Testnet (public test network) and Cu
 test("Custom host:port shows the node's name, chain id and height before it is confirmed", async ({ page, request }) => {
   await serveNode(page, net);
   await startProfile(page);
+  // The picker takes a single snapshot. Wait for the indexer to have a current relay tip
+  // before checking how the wallet displays a following indexer.
+  await expect.poll(async () => (await ask(request, net.indexer, "/indexer/status", {})).state,
+    { timeout: 40_000, intervals: [500, 1000] }).toBe("following");
   await checkNode(page, net.relay, net.indexer);
   const config = await ask(request, net.relay, "/network/configuration", {});
   const look = page.getByRole("status", { name: "The node" });

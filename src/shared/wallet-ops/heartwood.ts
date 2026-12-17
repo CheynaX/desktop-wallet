@@ -93,6 +93,11 @@ export const fetchPost: Post = async (base, route, body) => {
   } catch {
     throw new ChainError('unavailable', UNAVAILABLE);
   }
+  return decodeNodeAnswer(status, answer);
+};
+
+/** Decode the same response and refusal fields for both fetch and the native bridge. */
+export function decodeNodeAnswer(status: number, answer: string): unknown {
   let decoded: unknown;
   try {
     decoded = JSON.parse(answer);
@@ -100,18 +105,68 @@ export const fetchPost: Post = async (base, route, body) => {
     throw new ChainError('unavailable', UNAVAILABLE, { status });
   }
   if (status !== 200) {
-    const code = isRecord(decoded) && typeof decoded['message'] === 'string' ? decoded['message'] : undefined;
-    throw new ChainError('refused', status >= 500 ? UNAVAILABLE : 'The node refused the request.', { status, nodeCode: code });
+    const error = isRecord(decoded) ? decoded : {};
+    const details: Json = { status, nodeCode: typeof error.message === 'string' ? error.message : undefined };
+    if (isRecord(error.details)) {
+      if (typeof error.code === 'number') details.apiCode = error.code;
+      if (typeof error.details.refusal === 'string') details.refusal = error.details.refusal;
+      if (typeof error.details.field === 'string') details.field = error.details.field;
+    }
+    throw new ChainError('refused', status >= 500 ? UNAVAILABLE : 'The node refused the request.', details);
   }
   return decoded;
-};
+}
 
 let transport: Post = fetchPost;
 /** The transport the readers use unless one is passed. A native build installs its own here. */
 export function setNodeTransport(post: Post): void {
   transport = post;
+  historyNodes.delete(nodePost);
 }
 export const nodePost: Post = (base, route, body) => transport(base, route, body);
+
+// Connections can make new readers. Remember the required version per transport and
+// base URL only in memory, keeping a relay and its indexer independent.
+const historyNodes = new WeakMap<Post, Set<NodeBase>>();
+
+function historyRefusal(error: unknown, refusal: string): boolean {
+  if (!(error instanceof ChainError) || error.code !== 'refused') return false;
+  const { status, nodeCode, apiCode, field, refusal: reason } = error.details;
+  return status === 400 && apiCode === 1000 && nodeCode === 'invalid_request'
+    && field === 'history_version' && reason === refusal;
+}
+
+/** The bridge cannot query network options. Start with the original request and retry
+ * once only when the server explicitly requires or rejects the history version. */
+export async function postRead(post: Post, base: NodeBase, route: string, body: Json): Promise<unknown> {
+  if (route !== '/search/transactions' && route !== '/block' && route !== '/block/transaction') {
+    return post(base, route, body);
+  }
+  let nodes = historyNodes.get(post);
+  if (!nodes) {
+    nodes = new Set();
+    historyNodes.set(post, nodes);
+  }
+  const versioned = nodes.has(base);
+  const send = (v1: boolean) => post(base, route, v1 ? { ...body, history_version: 1 } : body);
+  try {
+    return await send(versioned);
+  } catch (error) {
+    if (versioned && historyRefusal(error, 'unknown_field')) {
+      nodes.delete(base);
+      return send(false);
+    }
+    if (versioned || !historyRefusal(error, 'history_version_required')) throw error;
+    // A refresh can start while the retry is still in flight.
+    nodes.add(base);
+    try {
+      return await send(true);
+    } catch (retryError) {
+      if (historyRefusal(retryError, 'unknown_field')) nodes.delete(base);
+      throw retryError;
+    }
+  }
+}
 
 // Reading the answers. Each reader refuses a shape the specification does not allow.
 
@@ -294,7 +349,7 @@ export class HeartwoodReader {
 
   async #ask(base: NodeBase, route: string, extra: Json = {}): Promise<Json> {
     const network = this.#name ?? '';
-    return rec(await this.post(base, route, { network_identifier: { blockchain: 'iceroot', network }, ...extra }), route);
+    return rec(await postRead(this.post, base, route, { network_identifier: { blockchain: 'iceroot', network }, ...extra }), route);
   }
 
   /** Reads `/network/configuration`. The name it carries is what later requests use. */
@@ -433,12 +488,14 @@ export class HeartwoodReader {
 
   /**
    * The transaction `id` as the indexer's search finds it by its identifier (the `transaction_identifier` filter of
-   * `/search/transactions`), read for `address`: no entry when the chain has not included it. One request, however
+   * `/search/transactions`), read for `address`: no entry when the chain has not included it. One search, however
    * old or new the transaction and however busy the account.
    */
   async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
     const answer = await this.#ask(this.#indexer(), '/search/transactions', { transaction_identifier: { hash: id }, limit: 1 });
-    return readHistory(answer, address).entries;
+    const { entries, skipped } = readHistory(answer, address);
+    if (skipped) bad('transaction lookup');
+    return entries;
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
@@ -509,6 +566,11 @@ function readBlockCredit(found: Json, transaction: Json, address: string): Histo
   };
 }
 
+// Only the transaction's own metadata can establish finality for a sealed row.
+export function transactionFinality(meta: Json, row: Json): unknown {
+  return meta.witness_status === 'sealed' ? meta.finalized : meta.finalized ?? row.finalized;
+}
+
 function readTransaction(found: Json, transaction: Json, address: string): HistoryEntry {
   const block = blockIdentifier(found['block_identifier'], 'block_identifier');
   const id = hash(rec(transaction['transaction_identifier'], 'transaction_identifier')['hash'], 'hash');
@@ -540,7 +602,7 @@ function readTransaction(found: Json, transaction: Json, address: string): Histo
     : received ? 'received' : 'other';
   return {
     id, height: block.height, type, sender, fee: units(meta['fee'], 'fee'), memo: typeof meta['memo'] === 'string' ? meta['memo'] : '',
-    finalized: optionalBool(meta['finalized'] ?? found['finalized'], 'finalized'), direction, payments, paymentCurrency, paymentNative,
+    finalized: optionalBool(transactionFinality(meta, found), 'finalized'), direction, payments, paymentCurrency, paymentNative,
   };
 }
 

@@ -23,13 +23,15 @@
 }
 .vote-stat > span svg, .vote-facts dt svg { width: 16px; height: 16px; color: var(--accent); }
 .vote-stat > strong {
-  font-size: clamp(22px, 3cqi, 28px);
+  font-size: 24px;
   letter-spacing: -.035em;
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+@supports (width: 1cqi) { .vote-stat > strong { font-size: clamp(22px, 3cqi, 28px); } }
 .vote-stat > strong small { font-size: 16px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
-.vote-cost { padding-left: clamp(20px, 4cqi, 42px); border-left: 1px solid var(--border); }
+.vote-cost { padding-left: 28px; border-left: 1px solid var(--border); }
+@supports (width: 1cqi) { .vote-cost { padding-left: clamp(20px, 4cqi, 42px); } }
 .vote-cost > p { margin: 0; color: var(--muted); line-height: 30px; }
 .vote-breakdown-toggle {
   display: flex;
@@ -121,7 +123,8 @@
 }
 @container (max-width: 580px) {
   .vote-overview { grid-template-columns: min(36%, 120px) minmax(0, 1fr); gap: 12px; padding-bottom: 14px; }
-  .vote-overview .split-total strong { font-size: clamp(14px, 5cqi, 18px); }
+  .vote-overview .split-total strong { font-size: 16px; }
+  @supports (width: 1cqi) { .vote-overview .split-total strong { font-size: clamp(14px, 5cqi, 18px); } }
   .vote-overview .split-total span { font-size: 11px; }
   .vote-stat:not(.vote-cost) > strong small { display: block; }
   .vote-cost {

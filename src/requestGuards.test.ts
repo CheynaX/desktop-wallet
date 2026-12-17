@@ -235,3 +235,48 @@ test("an offer that gives more than the maker holds is refused before it is draf
   await refuseOfferShort(readOn(reader), OWN, { id: "0".repeat(64), symbol: "ROOT", decimals: 18 }, ROOT(5));
   await refuseOfferShort(async () => { throw new ChainError("unavailable", "The network is unavailable."); }, OWN, TNY, 99n);
 });
+
+const lockHash = (index: number) => index.toString(16).padStart(64, "0");
+function lockHistory(total: number, opening = (index: number) => index) {
+  const locks = Array.from({ length: total }, (_, index) => ({
+    lock_id: lockHash(index + 1), kind: "time-lock", role: "recipient", currency: spent.amount.currency, amount: "10", sender: FIRST, recipient: OWN,
+  }));
+  const search = vi.fn((body: Record<string, unknown>) => {
+    const item = txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "10", unlock_slot: 5000 }] });
+    return { transactions: [{ ...item, transaction: { ...item.transaction, transaction_identifier: body["transaction_identifier"] } }] };
+  });
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/account/locks": body => {
+      expect(body["role"]).toBe("recipient");
+      const offset = Number(body["offset"]), end = offset + Number(body["limit"]);
+      return { locks: locks.slice(offset, end), total_count: total, next_offset: end < total ? end : null };
+    },
+    "/lock": body => {
+      const hash = lockHash(opening(parseInt(String(body["lock_id"]), 16)));
+      return { lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash } } } };
+    },
+    "/search/transactions": search,
+  });
+  return { reader, search };
+}
+
+test.each([300, 301, 305, 420])("Activity starts with the ten newest of %i incoming locks", async total => {
+  const { reader } = lockHistory(total);
+  const rows = await incomingLockRowsFrom(reader, OWN);
+  expect(rows.map(row => row.id)).toEqual(Array.from({ length: 10 }, (_, index) => lockHash(total - index)));
+});
+
+test("a transfer spanning lock pages counts once and Activity keeps looking back for distinct transfers", async () => {
+  // The last 301 locks share an opening. The previous transfer is outside the newest 300.
+  const { reader, search } = lockHistory(620, index => Math.min(index, 320));
+  const rows = await incomingLockRowsFrom(reader, OWN, 3);
+  expect(rows.map(row => row.id)).toEqual([320, 319, 318].map(lockHash));
+  expect(search).toHaveBeenCalledTimes(3);
+});
+
+test("two locks on opposite sides of a 100-lock boundary have one Activity row", async () => {
+  const { reader, search } = lockHistory(305, index => index === 301 ? 300 : index);
+  const rows = await incomingLockRowsFrom(reader, OWN);
+  expect(rows.map(row => row.id)).toEqual([305, 304, 303, 302, 300, 299, 298, 297, 296, 295].map(lockHash));
+  expect(search).toHaveBeenCalledTimes(10);
+});

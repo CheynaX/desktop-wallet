@@ -18,7 +18,7 @@
 //!
 //! | Operation | Arguments | Answer |
 //! |---|---|---|
-//! | `searchTransactions` | `operator?` (`and`, `or`), `minBlock?`, `maxBlock?`, `transaction?`, `account?`, `address?`, `currency?`, `status?` (`SUCCESS`), `type?`, `success?`, `sender?`, `recipient?`, `memo?`, `page?` | `TransactionSearchAnswer` |
+//! | `searchTransactions` | `operator?` (`and`, `or`), `minBlock?`, `maxBlock?`, `transaction?`, `account?`, `address?`, `currency?`, `status?` (`SUCCESS`), `type?`, `success?`, `sender?`, `recipient?`, `memo?`, `page?`, `historyVersion?` | `TransactionSearchAnswer` |
 //! | `eventsBlocks` | `offset?`, `limit?` | `BlockEventLog` |
 //! | `searchBlocks`, `searchMissedSlots` | `validator?`, `minBlock?`, `maxBlock?`, `minTimeMs?`, `maxTimeMs?`, `page?` | `BlockSearchAnswer`, `MissedSlotAnswer` |
 //! | `searchVotes` | `voter?`, `validator?`, `minBlock?`, `maxBlock?`, `page?` | `VoteSearchAnswer` |
@@ -33,11 +33,12 @@
 //!
 //! The routes the indexer shares with the relay are prepared with the arguments of
 //! [`super::api`]: `networkStatus`, `networkOptions`, `networkFees`, `block`, `blockTransaction`,
-//! `accountBalance`, `accountAllBalances`, `assetList` and `asset`. The configuration is read with
+//! `accountBalance` and `accountAllBalances`. The configuration is read with
 //! [`IndexerSession::configuration`] and [`IndexerSession::accept_configuration`], which hold it to
 //! the ceremony the indexer was accepted with. The pool and live-state operations (`mempool`,
 //! `mempoolTransaction`, `accountDetails`, `submit`, `validatorList`, `validator`,
-//! `validatorVoters`, `roundValidators`, `name`) and the finality routes (`finalityStatus`,
+//! `validatorVoters`, `roundValidators`, `name`), the asset reads (`assetList`, `asset`, which
+//! `indexer.md` section 1 lists among the routes the relay serves) and the finality routes (`finalityStatus`,
 //! `finalityStall`, `finalityValidator`, `finalityElection`, `finalityConfiguration`) are the
 //! relay's: the indexer answers them `not_supported`, so a session refuses them at the call.
 //!
@@ -54,8 +55,8 @@ use iceroot_sdk_id::relay;
 use serde_json::{Map, Value};
 
 use super::api::{
-    PreparedCall, currency_of, erase, flag, hash, height, optional_block, paging, pin_json,
-    prepare_relay,
+    PreparedCall, currency_of, erase, flag, hash, height, history_version, optional_block, paging,
+    pin_json, prepare_relay,
 };
 use super::stream::IndexerStream;
 use super::{decimal_u64, only};
@@ -64,7 +65,7 @@ use crate::error::{BindingError, Result};
 use crate::json;
 
 /// The operations the indexer shares with the relay, prepared by the node Session's code.
-const SHARED: [&str; 9] = [
+const SHARED: [&str; 7] = [
     "networkStatus",
     "networkOptions",
     "networkFees",
@@ -72,13 +73,11 @@ const SHARED: [&str; 9] = [
     "blockTransaction",
     "accountBalance",
     "accountAllBalances",
-    "assetList",
-    "asset",
 ];
 
 /// The operations of the relay's pool and live state and of its finality routes, which the indexer
 /// does not serve.
-const RELAY_ONLY: [&str; 17] = [
+const RELAY_ONLY: [&str; 19] = [
     "mempool",
     "mempoolTransaction",
     "accountDetails",
@@ -88,6 +87,8 @@ const RELAY_ONLY: [&str; 17] = [
     "validatorVoters",
     "roundValidators",
     "name",
+    "assetList",
+    "asset",
     "finalityStatus",
     "finalityStall",
     "finalityValidator",
@@ -359,6 +360,8 @@ fn unchecked() -> BindingError {
 fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     Ok(match operation {
         "searchTransactions" => &[
+            "historyVersion",
+            "history_version",
             "operator",
             "minBlock",
             "maxBlock",
@@ -411,9 +414,11 @@ fn prepare_own(
     let block = || optional_block(args);
     let validator = || required_validator(args);
     Ok(match operation {
-        "searchTransactions" => {
-            erase(indexer.search_transactions(&transaction_search(args)?, page()?)?)
-        }
+        "searchTransactions" => erase(indexer.search_transactions_with_history(
+            &transaction_search(args)?,
+            page()?,
+            history_version(indexer.api(), args)?,
+        )?),
         "eventsBlocks" => {
             erase(indexer.events_blocks(optional_u64(args, "offset")?, small(args, "limit")?)?)
         }

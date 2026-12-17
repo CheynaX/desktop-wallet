@@ -15,6 +15,7 @@
 // Porting: the browser and mobile wallets pass their own `post` and keep everything else.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { ChainError as SharedChainError, decodeNodeAnswer, postRead, transactionFinality } from "./shared/wallet-ops/heartwood";
 import type { NodeBase } from "./networks";
 import { readPayoutSources, type PayoutSource } from "./blockPayout";
 
@@ -29,17 +30,13 @@ export const REQUEST_TIMEOUT_MS = 15_000;
  */
 export const TIMED_OUT_AFTER_MS = 11_000;
 
-export type ChainErrorCode =
-  /** The node did not answer, or answered with something that is not an API answer. */
-  | "unavailable"
-  /** The answer was JSON but not the shape the API specifies. */
-  | "bad-answer"
-  /** The node answered with an error; `details.nodeCode` is its code. */
-  | "refused"
-  /** The node limits requests (HTTP 429); `details.retryAfterSeconds` is the wait it asked for, when it gave one. */
-  | "rate-limited"
-  /** The node serves another chain than the one pinned. */
-  | "wrong-chain";
+// The shared retry and send-state readers both check instanceof ChainError.
+// Keep a single error class, including for the desktop transport's HTTP 429 code.
+export type ChainErrorCode = SharedChainError["code"] | "rate-limited";
+export type ChainError = Omit<SharedChainError, "code"> & { readonly code: ChainErrorCode };
+export const ChainError = SharedChainError as new (
+  code: ChainErrorCode, message: string, details?: Readonly<Record<string, unknown>>,
+) => ChainError;
 
 /**
  * ROOT as the SDK defines it (`iceroot-sdk-id`, `amount.rs`: symbol "ROOT", 18 decimals). Every amount on screen is
@@ -47,14 +44,6 @@ export type ChainErrorCode =
  * another symbol or scale is refused rather than shown: its words never decide how an amount is written.
  */
 export const ROOT_TOKEN = { symbol: "ROOT", decimals: 18 } as const;
-
-/** A failed read. The message is the wallet's own sentence; the node's text stays in `details`. */
-export class ChainError extends Error {
-  constructor(readonly code: ChainErrorCode, message: string, readonly details: Readonly<Record<string, unknown>> = {}) {
-    super(message);
-    this.name = "ChainError";
-  }
-}
 
 /** Sends one API request and returns the decoded JSON of a 200 answer. */
 export type Post = (base: NodeBase, route: string, body: unknown) => Promise<unknown>;
@@ -122,17 +111,7 @@ export const nodePost: Post = async (base, route, body) => {
     const seconds = retryAfterSeconds(retryAfter);
     throw new ChainError("rate-limited", "The node is limiting requests. Try again later.", { status, ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }) });
   }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(answer);
-  } catch {
-    throw new ChainError("unavailable", "The network is unavailable. Try again in a moment.", { status });
-  }
-  if (status !== 200) {
-    const code = isRecord(decoded) && typeof decoded["message"] === "string" ? decoded["message"] : undefined;
-    throw new ChainError("refused", status >= 500 ? "The network is unavailable. Try again in a moment." : "The node refused the request.", { status, nodeCode: code });
-  }
-  return decoded;
+  return decodeNodeAnswer(status, answer);
 };
 
 // Reading the answers. Each reader refuses a shape the specification does not allow.
@@ -348,7 +327,7 @@ export class HeartwoodReader {
 
   async #ask(base: NodeBase, route: string, extra: Json = {}): Promise<Json> {
     const network = this.#name ?? "";
-    return rec(await this.post(base, route, { network_identifier: { blockchain: "iceroot", network }, ...extra }), route);
+    return rec(await postRead(this.post, base, route, { network_identifier: { blockchain: "iceroot", network }, ...extra }), route);
   }
 
   /** Reads `/network/configuration`. The name it carries is what later requests use. */
@@ -501,12 +480,22 @@ export class HeartwoodReader {
 
   /**
    * The transaction `id` as the indexer's search finds it by its identifier (the `transaction_identifier` filter of
-   * `/search/transactions`), read for `address`: no entry when the chain has not included it. One request, however
+   * `/search/transactions`), read for `address`: no entry when the chain has not included it. One search, however
    * old or new the transaction and however busy the account.
    */
   async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { transaction_identifier: { hash: id }, limit: 1 });
-    return this.#withPayoutSources(readHistory(answer, address).entries, address);
+    const { entries, skipped } = readHistory(answer, address);
+    if (skipped) {
+      // Some indexers ignore the ID filter and return a page of unrelated records.
+      // Preserve those entries only when every ID rules out the requested transaction.
+      if (!entries.length) bad("transaction lookup");
+      for (const item of list(answer["transactions"], "transactions")) {
+        const transaction = rec(rec(item, "transactions[]")["transaction"], "transaction");
+        if (hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash") === id) bad("transaction lookup");
+      }
+    }
+    return this.#withPayoutSources(entries, address);
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
@@ -640,7 +629,7 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
     id, height: block.height, blockId: block.hash, type: typeName, sender,
     nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
     confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
-    finalized: optionalBool(meta["finalized"] ?? found["finalized"], "finalized"), direction, payments,
+    finalized: optionalBool(transactionFinality(meta, found), "finalized"), direction, payments,
     ...(asset ? { asset } : {}),
   };
 }

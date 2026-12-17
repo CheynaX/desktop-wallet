@@ -480,7 +480,10 @@
 :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li::before { display: none; }
 :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li:last-child { flex: none; }
 :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li:not(:last-child)::after {
-  content: ""; height: 1px; margin-inline: clamp(7px, 2cqi, 24px); flex: 1; background: var(--border);
+  content: ""; height: 1px; margin-inline: 12px; flex: 1; background: var(--border);
+}
+@supports (width: 1cqi) {
+  :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li:not(:last-child)::after { margin-inline: clamp(7px, 2cqi, 24px); }
 }
 :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li.is-complete::after { background: var(--accent-border); }
 :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress button {
