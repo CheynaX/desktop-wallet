@@ -3,7 +3,7 @@
 // goes through the wallet's own review and signing. A new secret exists only in this page's memory: it is shown once,
 // to be copied, and is never saved or logged.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import { errorText } from "./network";
 import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
@@ -267,21 +267,34 @@ function HtlcLockFlow(props: DataProps) {
   const [mode, setMode] = useState<"new" | "paste">("new");
   const [secret, setSecret] = useState("");
   const [hash, setHash] = useState("");
-  const [saved, setSaved] = useState(false);
+  // The confirmation and the copy belong to ONE hash: they count only while that hash is the one on the page.
+  const [savedHash, setSavedHash] = useState("");
   const [problem, setProblem] = useState("");
-  const [copied, setCopied] = useState("");
+  const [copied, setCopied] = useState<{ hash: string; text: string } | null>(null);
+  // Which making of a secret is still wanted: an answer that arrives after a newer start, a new secret or a mode switch is dropped.
+  const making = useRef(0);
+  const [busy, setBusy] = useState(false);
   const [memo, setMemo] = useState("");
   const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
+  /** Back to nothing made, copied or confirmed; a secret still being made is no longer wanted. */
+  function restart(next: "new" | "paste") {
+    making.current += 1;
+    setBusy(false); setMode(next); setSecret(""); setHash(""); setSavedHash(""); setCopied(null); setProblem("");
+  }
   async function makeSecret() {
-    setProblem(""); setSaved(false); setCopied("");
+    const mine = ++making.current;
+    setProblem(""); setSavedHash(""); setCopied(null); setSecret(""); setHash(""); setBusy(true);
     try {
       const made = await pqCommand<string>("id_htlc_secret_new");
-      setSecret(made);
-      setHash(await pqCommand<string>("id_htlc_hash_lock", { secret: made }));
-    } catch (reason) { setProblem(pqErrorText(reason, "A secret could not be made.")); }
+      const locked = await pqCommand<string>("id_htlc_hash_lock", { secret: made });
+      if (making.current !== mine) return;
+      setSecret(made); setHash(locked);
+    } catch (reason) { if (making.current === mine) setProblem(pqErrorText(reason, "A secret could not be made.")); }
+    finally { if (making.current === mine) setBusy(false); }
   }
+  const copiedNow = copied !== null && copied.hash === hash ? copied.text : "";
   const expiryHeight = /^\d+$/.test(expiry.trim()) ? Number(expiry) : 0;
-  const ready = recipient.trim() !== "" && amount.trim() !== "" && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || saved);
+  const ready = recipient.trim() !== "" && amount.trim() !== "" && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || savedHash === hash.trim());
   return <RequestFlow {...props} title="Lock with a hash" form={{ assetId, recipient, amount, expiry, hash, memo }} ready={ready}
     make={() => htlcLockRequest(props.operations.platform, asset, recipient, amount, hash, expiryHeight, memo, props.operations.addressCheck)}>
     <Note>The recipient can claim before the expiry block by showing the secret that makes the hash. After the expiry is final you can take the units back. The fee is paid in {props.operations.ticker}.</Note>
@@ -293,17 +306,17 @@ function HtlcLockFlow(props: DataProps) {
     <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
     <Note>{props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{release?.minLockBlocks != null ? `The expiry must be at least ${release.minLockBlocks} blocks away.` : "Choose a block well in the future."}</Note>
     <div className="flow-actions lock-source" role="group" aria-label="Hash lock source">
-      <button type="button" className="button button-secondary" aria-pressed={mode === "new"} onClick={() => { setMode("new"); setHash(""); setSecret(""); }}>New secret</button>
-      <button type="button" className="button button-secondary" aria-pressed={mode === "paste"} onClick={() => { setMode("paste"); setHash(""); setSecret(""); setSaved(false); }}>I have a hash</button>
+      <button type="button" className="button button-secondary" aria-pressed={mode === "new"} onClick={() => restart("new")}>New secret</button>
+      <button type="button" className="button button-secondary" aria-pressed={mode === "paste"} onClick={() => restart("paste")}>I have a hash</button>
     </div>
     {mode === "new" && <>
-      {!secret && <button className="button button-secondary" type="button" onClick={() => void makeSecret()}>Make a secret</button>}
+      {!secret && <button className="button button-secondary" type="button" disabled={busy} onClick={() => void makeSecret()}>Make a secret</button>}
       {secret && <>
         <Note>Copy this secret now and keep it safe. It is shown only here and is not saved. You give it to the recipient when they should claim. Whoever holds it can claim the lock.</Note>
         <p><code aria-label="The secret">{secret}</code></p>
-        <button className="button button-secondary" type="button" onClick={() => { void navigator.clipboard.writeText(secret).then(() => setCopied("Secret copied."), () => setCopied(copy.copyUnavailable)); }}>Copy the secret</button>
-        {copied && <p role="status">{copied}</p>}
-        <Confirm checked={saved} onChange={setSaved}>I have saved the secret</Confirm>
+        <button className="button button-secondary" type="button" onClick={() => { const forHash = hash; void navigator.clipboard.writeText(secret).then(() => setCopied({ hash: forHash, text: "Secret copied." }), () => setCopied({ hash: forHash, text: copy.copyUnavailable })); }}>Copy the secret</button>
+        {copiedNow && <p role="status">{copiedNow}</p>}
+        <Confirm checked={savedHash === hash} onChange={value => setSavedHash(value ? hash : "")}>I have saved the secret</Confirm>
         <p><small>Hash lock <code>{hash}</code></small></p>
       </>}
     </>}
