@@ -157,18 +157,43 @@ export function readSeat(answer: Json): SeatState | null {
 
 export type VoteCandidate = { name: string; address: string; noAttestation?: boolean };
 
-/** The relay shows attestations for the current and previous rounds. A rank inside
- * the seat limit need not be an actual seat when finality is enforced. */
+/** The page size of the voting list read: the relay's largest. */
+const VOTING_PAGE = 100;
+/** The most validators the voting list read takes, as the directory read does. */
+const MAX_VOTING = 2_000;
+const VOTING_LIST_REFUSED = "The relay's validator list does not end as it should, so the wallet stopped reading it. Try again later or connect to another relay.";
+/** A relay that will not end the list: the read stops with this message and no partial list is used. */
+function endlessList(why: string, details: Json = {}): never {
+  throw new ChainError("unavailable", VOTING_LIST_REFUSED, { what: why, ...details });
+}
+
+/**
+ * Every active validator the relay lists, with the guards of the directory read: a page with more entries than asked for,
+ * a next cursor that does not move forward, an empty page or a page with no new name that still points on, and more than
+ * `MAX_VOTING` validators are each refused, so a relay cannot keep the read going (at most 21 pages are asked for). The
+ * first entry of each name is kept.
+ *
+ * The relay shows attestations for the current and previous rounds. A rank inside the seat limit need not be an actual
+ * seat when finality is enforced.
+ */
 export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
   const candidates: VoteCandidate[] = [];
   const checkSeat: VoteCandidate[] = [];
+  const seen = new Set<string>();
   let offset = 0;
   for (;;) {
-    const page = await ask(reader, "relay", "/validator/list", { status: ["active"], offset, limit: 100 });
-    for (const raw of list(page["validators"], "validators")) {
+    const page = await ask(reader, "relay", "/validator/list", { status: ["active"], offset, limit: VOTING_PAGE });
+    const entries = list(page["validators"], "validators");
+    if (entries.length > VOTING_PAGE) endlessList("page-too-long", { offset });
+    const before = seen.size;
+    for (const raw of entries) {
       const item = rec(raw, "validators[]");
-      if (item["status"] !== "active") continue;
-      const name = text(item["name"], "validator name");
+      const named = text(item["name"], "validator name");
+      const fresh = !seen.has(named);
+      seen.add(named);
+      if (seen.size > MAX_VOTING) endlessList("too-many", { limit: MAX_VOTING });
+      if (item["status"] !== "active" || !fresh) continue;
+      const name = named;
       if (!/^[a-z]{1,20}$/.test(name)) bad("validator name");
       const candidate: VoteCandidate = { name, address: address(item["address"], "validator address") };
       candidates.push(candidate);
@@ -182,7 +207,8 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
     }
     if (page["next_offset"] == null) break;
     const next = count(page["next_offset"], "next_offset");
-    if (next <= offset) bad("next_offset");
+    if (next <= offset) endlessList("cursor-not-forward", { offset });
+    if (seen.size === before) endlessList(entries.length === 0 ? "empty-page" : "no-new-name", { offset });
     offset = next;
   }
 

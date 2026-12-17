@@ -2552,6 +2552,25 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
 });
 
+test("My wallets Total balance counts the recovery-phrase wallet only, not the tracked address, and says so", async () => {
+  loadHeldProfile();
+  const [held, tracked] = recordedAddresses();
+  const trackedAmount = 5n * 10n ** 18n;
+  const { net: funded } = await recordedNetwork({ balances: { [tracked]: trackedAmount } });
+  mocks.open.mockResolvedValue({ net: funded, nethash: funded.chain.nethash });
+  const heldAmount = (await funded.accounts.get(held)).balances[0]!.amount;
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  const total = within(walletGreeting()).getByText("Total balance", { exact: false }).querySelector("strong")!;
+  expect(total.textContent).toBe(formatAmount(funded, heldAmount));
+  expect(total.textContent).not.toBe(formatAmount(funded, heldAmount + trackedAmount));
+  expect(walletGreeting().textContent).toContain("Tracked addresses are not counted.");
+  // The tracked wallet's own card still shows its own balance.
+  expect(document.body.textContent).toContain(formatAmount(funded, trackedAmount));
+});
+
 test("Settings lists the profile's wallets, and its subtitle names wallets", async () => {
   loadSettingsProfile([mainNested()]);
   mocks.open.mockReturnValue(new Promise(() => {}));
