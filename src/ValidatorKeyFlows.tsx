@@ -5,7 +5,8 @@
 import { useState } from "react";
 import { shareDeclareRequest, validatorUpdateRequest, type ValidatorSlot } from "./assetOps";
 import { pqKeyFor } from "./pqKeys";
-import { Confirm, Field, Memo, Note, RequestFlow, type DataProps } from "./requestKit";
+import { Confirm, Field, Memo, Note, RequestFlow, useRelease, type DataProps } from "./requestKit";
+import { estimatedActivationMs, shareDeclareMeaning } from "./shareDeclareText";
 
 /**
  * Changing a validator key from the wallet is OFF for now. The flow below takes the new key from another unlocked wallet
@@ -52,9 +53,19 @@ export function ShareDeclareFlow(props: DataProps) {
   const [days, setDays] = useState(7);
   const [payout, setPayout] = useState(self.address);
   const [memo, setMemo] = useState("");
+  const { release } = useRelease(props.operations);
   return <RequestFlow {...props} title="Declare how your validator shares its rewards" form={{ share, days, payout, memo }} ready={share.trim() !== "" && payout.trim() !== ""}
-    make={() => shareDeclareRequest(props.operations.platform, share, days, payout, memo, props.operations.addressCheck)}>
+    make={() => {
+      const request = shareDeclareRequest(props.operations.platform, share, days, payout, memo, props.operations.addressCheck);
+      const estimate = estimatedActivationMs(Date.now(), days, release?.epochUnix ?? null);
+      // The review says when the terms take effect and that the voters' payments are the validator's own to send.
+      return { ...request, check: (preview, extras) => {
+        const review = request.check(preview, extras);
+        return { ...review, rows: review.rows.map(row => row.label === "What it means" ? { ...row, value: shareDeclareMeaning(days, estimate) } : row) };
+      } };
+    }}>
     <Note>A validator may pay a share of what it earns to the accounts that vote for it. Choose the share, how often it is paid and the address it is paid from.</Note>
+    <Note>Declaring only records the terms. They take effect at an interval start at least 24 hours after the transaction is in a block, and you must send the voters' payments yourself, from the address you choose, which must hold the funds.</Note>
     <Field label="Share for voters (percent)" value={share} onChange={setShare} maxLength={6} inputMode="decimal" placeholder="0" />
     <label className="field"><span>Paid every</span>
       <select value={days} onChange={event => setDays(Number(event.target.value))}>

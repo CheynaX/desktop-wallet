@@ -448,6 +448,43 @@ test("making a swap offer fails closed without a live height, refreshes before r
   expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
 });
 
+test("making a swap offer is refused while the account has a transaction waiting, and drafts nothing", async () => {
+  let pending = "2";
+  const reader = {
+    ...lockReader([]),
+    post: async (base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: pending, block_identifier: { index: 40, hash: "b".repeat(64) }, authentication: { state: "none" } };
+      return lockReader([]).post(base, route, body);
+    },
+  };
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    if (name === "id_draft_offer") {
+      const terms = JSON.parse(String(args["terms"]));
+      return { draft: 7, preview: JSON.stringify({ kind: "offer", id: "ef".repeat(32), maker: FUNDED_ADDRESS, give: terms.give, want: terms.want, expiryHeight: terms.expiryHeight, makerNonce: terms.makerNonce, chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet" }) };
+    }
+    return origCmd ? origCmd(name, args) : undefined;
+  }) as never);
+  render(<SwapPage {...made.props} height={40n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/transaction waiting to confirm\. Make the offer once it is in a block/);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_offer", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
+  // Once the pending transaction is in a block, the same form reaches the review.
+  pending = "1";
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  expect(made.command).toHaveBeenCalledWith("id_draft_offer", expect.anything());
+});
+
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);
   fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`));
@@ -535,6 +572,26 @@ test("a validator key change and the reward share are desktop pages with their o
   render(<ValidatorUpdateFlow {...none.props} />);
   expect(screen.getByText("No other wallet is unlocked. Unlock it under Account keys first.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the reward share review says when the terms take effect, with an estimate from the network's epoch, and that the validator pays the voters", async () => {
+  const post = async (_base: string, route: string) => { if (route === "/network/configuration") return { epoch_unix: 1_767_225_600, milestone: {}, seedbed: {} }; throw new Error(route); };
+  const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined, post };
+  vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 18, 12));
+  const { props } = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } }, { reader });
+  render(<ShareDeclareFlow {...props} />);
+  expect(screen.getByText(/Declaring only records the terms\..*you must send the voters' payments yourself/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  // The epoch is read once the page shows: the review waits for it only by the time it is asked for.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  const meaning = within(screen.getByLabelText("What you sign")).getByText("What it means").nextElementSibling?.textContent ?? "";
+  expect(meaning).toContain("(estimated: 2026-12-24 00:00:00 UTC)");
+  expect(meaning).toContain("7-day schedule");
+  expect(meaning).toContain("The network does not pay the voters");
+  expect(meaning).not.toContain("From the next payout round");
+  vi.restoreAllMocks();
 });
 
 test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {

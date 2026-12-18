@@ -115,10 +115,11 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
       </>}
       <p className="flow-note">After resignation, a seated validator keeps producing blocks until another validator takes its seat. You can review each action before signing.</p>
       {status !== "resigned-permanent" && <div className="flow-actions">
-        {(status === "active" || status === "standby" || status === undefined) && <>
-          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>
-          <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>
-        </>}
+        {(status === "active" || status === "standby" || status === undefined) &&
+          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>}
+        {/* A temporary resignation may be made permanent (a second resignation of the other kind is accepted by the network). */}
+        {(status === "active" || status === "standby" || status === "resigned-temporary" || status === undefined) &&
+          <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>}
         {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
       </div>}
       {status === "resigned-permanent" && <p className="flow-note" role="status">This validator resigned for good. Nothing more can be done with it.</p>}

@@ -339,6 +339,18 @@ test.each([
   expect(log).not.toContain("id_validator_keys_new");
 });
 
+test("a temporarily resigned validator is offered both to revoke and to resign for good, and resigning for good signs a permanent resignation", async () => {
+  const { log, command } = screenFor({ identity: asValidator, props: { status: "resigned-temporary" } });
+  await screen.findByRole("button", { name: "Revoke the resignation" });
+  expect(screen.queryByRole("button", { name: "Resign as a validator for now" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Resign as a validator for good" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByText("What happens").nextElementSibling?.textContent).toMatch(/resignation is permanent/);
+  expect(command).toHaveBeenCalledWith("id_draft_validator_resign", { link: 3, key: 2, kind: "permanent" });
+  expect(log).not.toContain("id_draft_sign");
+});
+
 test("a validator that resigned for good has nothing to resign or revoke", async () => {
   screenFor({ identity: asValidator, props: { status: "resigned-permanent" } });
   await screen.findByText(/resigned for good/);
