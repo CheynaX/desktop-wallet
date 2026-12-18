@@ -13,8 +13,8 @@ const transfer = {
 
 const asset = { value: "9007199254740993001", currency: { decimals: 3, symbol: "GOLD", metadata: { asset_id: "a".repeat(64) } } };
 
-async function openSend(page: Page, withAsset = false, resolve?: (name: string) => string | null) {
-  await installBridge(page, { address: recorded.address, transfer });
+async function openSend(page: Page, withAsset = false, resolve?: (name: string) => string | null, unansweredSend = false) {
+  await installBridge(page, { address: recorded.address, transfer, unansweredSend });
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
   let spendable = "725684301000000000001";
   const responses: Record<string, unknown> = {
@@ -146,6 +146,24 @@ test("Max sends all units of the chosen asset and pays the fee separately in ROO
   expect(await bridgeSent(page)).toMatchObject([{ asset: asset.currency.metadata.asset_id, outputs: [{ address: transfer.other, amount: asset.value }] }]);
 });
 
+test("an asset send that got no answer is warned about on the next review of the same wallet", async ({ page }) => {
+  const warning = /The network may already have received this transaction/;
+  await openSend(page, true, undefined, true);
+  await page.getByRole("button", { name: "Send from Assets" }).click();
+  await page.getByRole("button", { name: "Send GOLD" }).click();
+  await page.getByLabel("Recipient address").fill(transfer.other);
+  await page.getByLabel("Amount in GOLD").fill("1");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Review transaction" }).click();
+  await page.getByRole("button", { name: "Sign and send" }).click();
+  await page.getByRole("button", { name: "Do not send" }).click();
+  await expect(page.getByRole("alert")).toContainText(warning);
+  await page.getByRole("button", { name: "Review transaction" }).click();
+  await expect(page.getByLabel("What you sign")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText(warning);
+  expect(await bridgeSent(page)).toEqual([]);
+});
+
 test("making a swap offer is refused while the account has a transaction waiting", async ({ page }) => {
   await openSend(page, true);
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
@@ -166,7 +184,6 @@ test("making a swap offer is refused while the account has a transaction waiting
   await expect(page.getByRole("button", { name: "Sign the offer" })).toHaveCount(0);
   expect(await bridgeCalls(page).then(calls => calls.map(call => call.command))).not.toContain("plugin:iceroot|id_draft_offer");
 });
-
 
 for (const token of ["ROOT", "GOLD"]) {
   const custom = token === "GOLD";

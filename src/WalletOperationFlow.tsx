@@ -7,7 +7,7 @@ import { useOnLock } from "./onLock";
 import type { FillMax } from "./MaxAmount";
 import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
-import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
@@ -268,6 +268,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     catch { setCopied(copy.copyUnavailable); }
   }
 
+  // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
+  // as the Send page does. A permission signed off-chain sends nothing.
+  const unsettled = view.unknown && !sent && !permission;
+  const shownMessage = keepUncertainty(message || (view.error && !(flagged && view.kept) ? view.error : ""), unsettled);
+
   const contents = <>
     {stage === 0 && <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
       <fieldset className="flow-form transaction-fields" disabled={busy}>
@@ -315,7 +320,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     </div>}
     {copied && <p role="status">{copied}</p>}
     {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? "Checking registered names…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
-    {(message || (view.error && !(flagged && view.kept))) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
+    {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;
   return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}
