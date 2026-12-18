@@ -9,6 +9,7 @@ import { WalletIcon } from "./WalletIcon";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordAsset, recordCredit, recordFinality } from "./heartwoodNetwork";
+import { lookAlikeWarning, NATIVE_ASSET_ID, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
@@ -418,10 +419,20 @@ function compareRows(a: ActivityItem, b: ActivityItem, column: ActivitySort) {
   }
 }
 
-/** An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. */
+/**
+ * An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. An
+ * asset other than the coin carries its short id and the words "named by its creator", so it never reads like the coin.
+ */
 function transferredAmount(net: Network, record: TxRecord, units: bigint): string {
   const asset = recordAsset(record);
-  return asset ? `${exactAmount(units, asset.decimals)} ${safeText(asset.symbol)}` : formatAmount(net, units);
+  if (!asset || asset.id === NATIVE_ASSET_ID) return formatAmount(net, units);
+  return valueText({ id: asset.id, symbol: safeText(asset.symbol) }, nativeTicker(net), exactAmount(units, asset.decimals));
+}
+
+/** The sentence for a transferred asset whose symbol equals or resembles the coin's ticker; null for the coin and for any other asset. */
+function transferredLookAlike(net: Network, record: TxRecord): string | null {
+  const asset = recordAsset(record);
+  return asset ? lookAlikeWarning([{ id: asset.id, symbol: safeText(asset.symbol) }], nativeTicker(net)) : null;
 }
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
@@ -620,6 +631,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{detail(record.id, line)}</dd></div>)}
                 {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt>{account(record.id, recipient.address)}</dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
                 {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
+                {record.details.kind === "transfer" && transferredLookAlike(props.net, record) !== null && <div><dt>Check the asset</dt><dd>{transferredLookAlike(props.net, record)}</dd></div>}
                 {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
               </dl>
               {props.onManageAsset && words.get(record.id)?.assetId && <div className="flow-actions">

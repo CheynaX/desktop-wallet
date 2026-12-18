@@ -496,7 +496,7 @@ test("the review writes a hidden character of the memo as its code point and say
   fireEvent.change(screen.getByPlaceholderText("A note for this transfer"), { target: { value: "42\u3164" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   const facts = within(await findReview());
-  expect(facts.getByText("42\\u3164")).toBeTruthy();
+  expect(facts.getByText("42\\u{3164}")).toBeTruthy();
   expect(facts.queryByText("42")).toBeNull();
   expect(facts.getByText("5 bytes, shown exactly as signed")).toBeTruthy();
 });

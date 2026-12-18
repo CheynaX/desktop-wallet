@@ -65,7 +65,7 @@ test.each(["full", "embedded", "compact"])("%s history labels each party, keeps 
   expect(sent.querySelector("dd .wt-registered-name")?.textContent).toBe("myname");
   expect([...sent.querySelectorAll("dt > code")].map(node => node.textContent)).toEqual([first, second]);
   expect([...sent.querySelectorAll("dt > .wt-registered-name")].map(node => node.textContent)).toEqual(["genesisbr", "cedar"]);
-  expect(sent.querySelector("summary .tx-amount")?.textContent).toBe("10 PAX");
+  expect(sent.querySelector("summary .tx-amount")?.textContent).toBe("10 PAX (asset cdcd…cdcd, named by its creator)");
   fireEvent.click(within(sent).getByRole("button", { name: "Copy address " + second }));
   expect(await within(sent).findByText("Address copied")).toBeTruthy();
   fireEvent.click(received.querySelector("summary")!);

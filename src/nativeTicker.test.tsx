@@ -152,6 +152,26 @@ test("the history writes the native coin with the ticker, whatever symbol the in
   expect(made.headline).not.toContain("tROOT");
 });
 
+test("an asset named like the coin never reads like the coin in the history, and the row says to check it", () => {
+  const fake = "cc".repeat(32);
+  for (const ticker of ["ROOT", "tROOT"]) {
+    const coin = describeTransaction(transfer({ id: ZERO, symbol: "ROOT" }), OWN, undefined, ticker)!;
+    for (const symbol of ticker === "ROOT" ? ["ROOT", "R00T"] : ["ROOT", "TROOT"]) {
+      const made = describeTransaction(transfer({ id: fake, symbol }), OWN, undefined, ticker)!;
+      expect(made.headline).not.toBe(coin.headline);
+      expect(made.headline).toMatch(/^To yourself · 5 [A-Z0-9]+ \(asset cccc…cccc, named by its creator\)$/);
+      expect(made.lines.some(line => line.label === "Check the asset" && line.value.includes("is a different asset")), `${ticker} ${symbol}`).toBe(true);
+      expect(made.lines.find(line => line.label.startsWith("To"))?.value).toContain("named by its creator");
+    }
+    expect(coin.lines.some(line => line.label === "Check the asset")).toBe(false);
+    expect(coin.headline).not.toContain("named by its creator");
+    // An ordinary asset is also named by its creator, but raises no warning.
+    const gold = describeTransaction(transfer({ id: fake, symbol: "GLD" }), OWN, undefined, ticker)!;
+    expect(gold.headline).toContain("named by its creator");
+    expect(gold.lines.some(line => line.label === "Check the asset")).toBe(false);
+  }
+});
+
 test("the swap review words the fee and both sides with the ticker of the chain", async () => {
   const GLD = { id: "ee".repeat(32), symbol: "GLD", decimals: 2 };
   const offer = { id: "dc".repeat(32), maker: OWN, give: { asset: GLD.id, amount: "500" }, want: { asset: ZERO, amount: "1000000000000000000" }, expiryHeight: 9, makerNonce: "3", signers: [], carriedKey: false };
