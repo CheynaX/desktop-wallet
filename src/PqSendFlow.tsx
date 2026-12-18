@@ -489,7 +489,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
         const maybeSent = unknown || sendOutcomeUnknown(reason);
-        if (maybeSent) holdUnresolved(selected!.address, id, chain);
+        // Only a try that got no answer is kept; a refusal that is final for this transaction leaves the send the wallet was tracking where it is.
+        if (sendOutcomeUnknown(reason)) holdUnresolved(selected!.address, id, chain);
         setUnknown(maybeSent);
         setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
       } else {
@@ -497,7 +498,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         // not come may follow an admission, so the screen then says to look at the activity.
         // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const stillUnknown = unknown || sendOutcomeUnknown(reason);
-        if (stillUnknown) holdUnresolved(selected!.address, id, chain);
+        if (sendOutcomeUnknown(reason)) holdUnresolved(selected!.address, id, chain);
         setKept(true); setUnknown(stillUnknown);
         setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), unknown));
       }

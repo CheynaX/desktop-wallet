@@ -1041,8 +1041,40 @@ test("a refused nonce after an answer that never came keeps the send unsettled",
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
-  expect(unresolvedSend(OWN, CHAIN)).toBeDefined();
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
+test("a definite refusal of a new transfer leaves the earlier unanswered send tracked, and the next review finds it in a block", async () => {
+  holdUnresolved(OWN, EARLIER, CHAIN);
+  behavior.submit = [() => refuse("NotSent", { reason: "bad_nonce", refusal: "bad_nonce" })];
+  mount();
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
+  // The earlier send is final on the chain: the next review says so and drafts nothing.
+  calls = [];
+  chain.history.mockResolvedValueOnce({ entries: [{ id: EARLIER, height: 5, finalized: true }], total: 1, nextOffset: null });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(ALREADY_IN_BLOCK));
+  expect(drafted()).toBe(0);
+  expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
+});
+
+test("a refusal that keeps the signed transaction also leaves the earlier unanswered send tracked", async () => {
+  holdUnresolved(OWN, EARLIER, CHAIN);
+  behavior.submit = [() => refuse("NotSent", { reason: "pool_full" })];
+  mount();
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Send again" });
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
+  expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED);
 });
 
 test("the unsettled send belongs to the address: another wallet entry or profile with that address starts unknown, another address does not", async () => {
