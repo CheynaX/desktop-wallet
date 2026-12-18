@@ -158,6 +158,8 @@ function MakeOffer(props: DataProps) {
       // An offer of more than the account holds is refused here, before anything is drafted.
       await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));
+      // The offer names the account's confirmed nonce; a transaction waiting in the pool would move it on and leave the offer unusable.
+      if (record.mempoolNonce !== record.nonce) throw new Error("You have a transaction waiting to confirm. Make the offer once it is in a block.");
       const freshHeight = BigInt(record.height) > liveHeight ? BigInt(record.height) : liveHeight;
       const freshExpiryProblem = offerExpiryProblem(expiry, freshHeight);
       if (freshExpiryProblem) throw new Error(freshExpiryProblem);

@@ -448,6 +448,43 @@ test("making a swap offer fails closed without a live height, refreshes before r
   expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
 });
 
+test("making a swap offer is refused while the account has a transaction waiting, and drafts nothing", async () => {
+  let pending = "2";
+  const reader = {
+    ...lockReader([]),
+    post: async (base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: pending, block_identifier: { index: 40, hash: "b".repeat(64) }, authentication: { state: "none" } };
+      return lockReader([]).post(base, route, body);
+    },
+  };
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    if (name === "id_draft_offer") {
+      const terms = JSON.parse(String(args["terms"]));
+      return { draft: 7, preview: JSON.stringify({ kind: "offer", id: "ef".repeat(32), maker: FUNDED_ADDRESS, give: terms.give, want: terms.want, expiryHeight: terms.expiryHeight, makerNonce: terms.makerNonce, chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet" }) };
+    }
+    return origCmd ? origCmd(name, args) : undefined;
+  }) as never);
+  render(<SwapPage {...made.props} height={40n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/transaction waiting to confirm\. Make the offer once it is in a block/);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_offer", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
+  // Once the pending transaction is in a block, the same form reaches the review.
+  pending = "1";
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  expect(made.command).toHaveBeenCalledWith("id_draft_offer", expect.anything());
+});
+
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);
   fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`));
