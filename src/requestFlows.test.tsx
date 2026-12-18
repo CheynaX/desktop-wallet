@@ -594,6 +594,84 @@ test("the reward share review says when the terms take effect, with an estimate 
   vi.restoreAllMocks();
 });
 
+const PAYOUT_ELSEWHERE = "tice1" + "p".repeat(38);
+const VOTING_WARNING = /This address votes for your validator\. If it earns a voter share, payments to itself won.t count toward distribution\. Consider choosing a different payout address\./;
+
+/** A reader whose accounts answer as the given table says: the validator's own name and who votes for it. */
+function payoutReader(votes: Record<string, string[]>, fail = false) {
+  const accountIdentity = vi.fn(async (address: string) => {
+    if (fail) throw new Error("node unreachable");
+    return { name: address === FUNDED_ADDRESS ? "alder" : null, validator: false, nonce: 0n, vote: (votes[address] ?? []).map(validator => ({ validator, basisPoints: 10_000 })) };
+  });
+  return { accountIdentity };
+}
+
+async function declareTo(payout: string, reader: Record<string, unknown>) {
+  const made = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout } }, { reader });
+  render(<ShareDeclareFlow {...made.props} />);
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  fireEvent.change(screen.getByLabelText("Paid from address"), { target: { value: payout } });
+  return made;
+}
+
+const paidFromRow = () => within(screen.getByLabelText("What you sign")).getByText("Paid from").parentElement!;
+
+test("a payout address that votes for the validator is warned about near the field and on the review, and the declaration stays available", async () => {
+  const reader = payoutReader({ [PAYOUT_ELSEWHERE]: ["alder"] });
+  const { command } = await declareTo(PAYOUT_ELSEWHERE, reader);
+  expect((await screen.findByRole("status")).textContent).toMatch(VOTING_WARNING);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const send = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(send.disabled).toBe(false);
+  expect(paidFromRow().textContent).toMatch(VOTING_WARNING);
+  expect(command).toHaveBeenCalledWith("id_draft_share_declare", expect.objectContaining({ payout: PAYOUT_ELSEWHERE }));
+});
+
+test("a payout address that votes for another validator, or for none, gets no warning", async () => {
+  const reader = payoutReader({ [PAYOUT_ELSEWHERE]: ["maple"] });
+  await declareTo(PAYOUT_ELSEWHERE, reader);
+  await waitFor(() => expect(reader.accountIdentity).toHaveBeenCalledWith(PAYOUT_ELSEWHERE));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(screen.queryByText(VOTING_WARNING)).toBeNull();
+  expect(screen.queryByText(/could not be checked/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(paidFromRow().textContent).not.toMatch(/votes for your validator|could not be checked/);
+});
+
+test("the warning follows the address typed: it goes away when a voting address is replaced by one that does not vote", async () => {
+  const reader = payoutReader({ [PAYOUT_ELSEWHERE]: ["alder"] });
+  await declareTo(PAYOUT_ELSEWHERE, reader);
+  expect((await screen.findByRole("status")).textContent).toMatch(VOTING_WARNING);
+  const reads = reader.accountIdentity.mock.calls.length;
+  fireEvent.change(screen.getByLabelText("Paid from address"), { target: { value: FUNDED_ADDRESS } });
+  expect(screen.queryByText(VOTING_WARNING)).toBeNull();
+  // The validator's own account does not vote, so it is not read for a vote.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(reader.accountIdentity.mock.calls.length).toBe(reads);
+});
+
+test("when the vote of the payout address cannot be read, the page says so and keeps the declaration available", async () => {
+  const reader = payoutReader({}, true);
+  await declareTo(PAYOUT_ELSEWHERE, reader);
+  expect((await screen.findByRole("status")).textContent).toMatch(/could not be checked/);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const send = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(send.disabled).toBe(false);
+  expect(paidFromRow().textContent).toMatch(/could not be checked/);
+});
+
+test("the default payout address (the validator's own account) shows no warning and reads no vote", async () => {
+  const reader = payoutReader({});
+  const made = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } }, { reader });
+  render(<ShareDeclareFlow {...made.props} />);
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(reader.accountIdentity).not.toHaveBeenCalled();
+  expect(screen.queryByText(/votes for your validator|could not be checked/)).toBeNull();
+});
+
 test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {
   const otherId = "f".repeat(64);
   const reader = {
