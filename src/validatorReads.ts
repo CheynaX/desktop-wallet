@@ -111,6 +111,9 @@ export type ValidatorRecord = {
   readonly stamp: Stamp;
 };
 
+/** The attestation member that holds the node's exact build stamp, for example `v0.2.0-testnet.1` (api.md 4.14: shown when present, else `software_version`). It names a build, not a key. */
+const BUILD_STAMP = "release";
+
 /** `/validator` of the relay: the validator by its address. */
 export function readValidatorRecord(answer: Json): ValidatorRecord {
   const item = rec(answer["validator"], "validator");
@@ -125,7 +128,7 @@ export function readValidatorRecord(answer: Json): ValidatorRecord {
     name: text(item["name"], "name"), address: address(item["address"], "address"),
     status: status === "active" ? "active" : status === "resigned_temporary" ? "resigned-temporary" : "resigned-permanent",
     registrationHeight: count(item["registration_height"], "registration_height"), ranking,
-    softwareVersion: attestation !== null && typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
+    softwareVersion: attestation === null ? null : typeof attestation[BUILD_STAMP] === "string" && attestation[BUILD_STAMP] !== "" ? attestation[BUILD_STAMP] : typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
     stamp: stampOf(answer),
   };
 }

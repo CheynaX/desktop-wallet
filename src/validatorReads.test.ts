@@ -22,6 +22,16 @@ test("a seated validator's record is read: status, registration, ranking and sof
   expect(record.stamp.height).toBeGreaterThan(0);
 });
 
+test("the software version shown is the attestation's release when it has one, and its software version otherwise", () => {
+  const record = (attestation: Json | null) => { const answer = clone(recorded.seated.record) as Json; (answer["validator"] as Json)["attestation"] = attestation; return readValidatorRecord(answer); };
+  expect(record({ software_version: "0.2.0", release: "v0.2.0-testnet.1" }).softwareVersion).toBe("v0.2.0-testnet.1");
+  expect(record({ software_version: "0.2.0" }).softwareVersion).toBe("0.2.0");
+  expect(record({ software_version: "0.2.0", release: "" }).softwareVersion).toBe("0.2.0");
+  expect(record({ release: "v0.2.0-testnet.1" }).softwareVersion).toBe("v0.2.0-testnet.1");
+  expect(record({}).softwareVersion).toBeNull();
+  expect(record(null).softwareVersion).toBeNull();
+});
+
 test("a validator with no standing has a ranking without a rank, and a resigned one reads as resigned", () => {
   const standby = readValidatorRecord(clone(recorded.standby.record) as Json);
   expect(standby.ranking?.rank).toBeNull();
