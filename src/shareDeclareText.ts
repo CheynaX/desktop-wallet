@@ -21,3 +21,28 @@ export function shareDeclareMeaning(intervalDays: number, estimateMs: number | n
   return `This transaction only records your reward-sharing terms. They take effect at the first start of an interval on the network's ${schedule} schedule that is at least 24 hours after the block that holds this transaction${when}; until then the terms already in force apply. `
     + "The network does not pay the voters: you must send their payments yourself, from the address above, which must hold the funds when a payment is due. Only payments from that address count toward the share you declare.";
 }
+
+/** Whether the payout account votes for the validator: the answer of a read, or that the read did not come. */
+export type PayoutVote = "votes" | "no-vote" | "unchecked";
+
+/** Said near "Paid from address" and on the review when that account currently votes for this validator. The declaration stays available. */
+export const PAYOUT_VOTES_WARNING = "This address votes for your validator. If it earns a voter share, payments to itself won\u2019t count toward distribution. Consider choosing a different payout address. A current vote does not guarantee a future reward.";
+
+/** Said in the same places when the vote of the payout account could not be read. */
+export const PAYOUT_VOTE_UNCHECKED = "Whether this address votes for your validator could not be checked. If it does and earns a voter share, payments to itself won\u2019t count toward distribution.";
+
+/** The sentence for an answer, or null when there is nothing to say. */
+export const payoutVoteSentence = (answer: PayoutVote | null): string | null =>
+  answer === "votes" ? PAYOUT_VOTES_WARNING : answer === "unchecked" ? PAYOUT_VOTE_UNCHECKED : null;
+
+/** Reads whether `payout` currently votes for the validator `own` holds the name of. A validator's own account does not vote, so it is not read. */
+export async function readPayoutVote(
+  reader: { accountIdentity(address: string): Promise<{ readonly name: string | null; readonly vote: readonly { readonly validator: string }[] }> },
+  own: string, payout: string,
+): Promise<PayoutVote> {
+  if (payout === own) return "no-vote";
+  try {
+    const [validator, account] = await Promise.all([reader.accountIdentity(own), reader.accountIdentity(payout)]);
+    return validator.name !== null && account.vote.some(entry => entry.validator === validator.name) ? "votes" : "no-vote";
+  } catch { return "unchecked"; }
+}
