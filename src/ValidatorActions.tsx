@@ -12,7 +12,7 @@ import { keyFolderText, nextSteps, onWindows, passphraseProblem, REGISTRATION_SU
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { WatchStopped } from "./WatchStopped";
-import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { keepUncertainty } from "./shared/wallet-ops/pqSentences";
 import { openPublicPage, type PublicPageName } from "./openPage";
 import { PUBLIC_PAGES } from "./publicPages";
 import { operationMessage, safeText } from "./walletData";
@@ -296,6 +296,9 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     setMessage("");
     if (!(await openPublicPage(page)).opened) setMessage(`Your browser could not be opened. Copy ${url} to read the guide.`);
   }
+  // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
+  // as the Send page does, whether or not a signed transaction is kept.
+  const shownMessage = keepUncertainty(message || view.error, view.unknown && !view.sent);
   return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
     onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
     onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
@@ -366,8 +369,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     {copied && <p role="status">{copied}</p>}
     {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
     {view.refusal === "has_active_vote" && <div className="flow-actions"><button className="button button-secondary" onClick={onVote}>Withdraw the vote</button></div>}
-    {(message || view.error) && <p className="flow-error" role="alert">{operationMessage(message || view.error, hideBalances)}</p>}
-    {view.kept && view.unknown && <p className="flow-note" role="status">{MAY_HAVE_BEEN_RECEIVED}</p>}
+    {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, hideBalances)}</p>}
   </Flow>;
 }
 
