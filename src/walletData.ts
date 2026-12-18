@@ -134,7 +134,9 @@ export function formatAmount(net: Network, units: bigint): string {
 /**
  * Text from the chain or the node, made safe to show: a memo, a validator's name, an address in a
  * record, a node's message. Control characters, line and paragraph separators, bidirectional
- * formatting and other invisible format characters, every space but the ASCII space and every
+ * formatting and other invisible format characters (also the letters and marks that are drawn as nothing,
+ * such as the Hangul fillers and the variation selectors, the braille blank, and unassigned, private-use and
+ * surrogate code points), every space but the ASCII space and every
  * space of a run of two or more ASCII spaces are written as `\uXXXX`, and a backslash as `\\`, as
  * the SDK writes the lines of `draft.summary`. React already escapes HTML; this stops text that
  * reorders, splits or pads what the holder reads, such as a memo with U+202E that shows an address
@@ -143,7 +145,7 @@ export function formatAmount(net: Network, units: bigint): string {
 export function safeText(text: string): string {
   // The same characters as the SDK's own escaping of `draft.summary.lines`.
   const escape = (char: string) => `\\u${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
-  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]|(?! )\p{Zs}| {2,}/gu, (match) =>
+  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\p{Cn}\p{Co}\p{Cs}\u2800]|(?! )\p{Zs}| {2,}/gu, (match) =>
     match === "\\" ? "\\\\" : match.startsWith(" ") ? escape(" ").repeat(match.length) : escape(match));
 }
 

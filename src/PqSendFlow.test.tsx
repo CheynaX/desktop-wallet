@@ -489,6 +489,18 @@ test("the review shows the id, the operation, the sender, every recipient and am
   expect(named("id_signed_submit")).toHaveLength(0);
 });
 
+test("the review writes a hidden character of the memo as its code point and says how many bytes the memo is", async () => {
+  mount();
+  fill(FIRST, "1.5");
+  // "42" followed by the Hangul filler, drawn as a blank: five bytes, not two.
+  fireEvent.change(screen.getByPlaceholderText("A note for this transfer"), { target: { value: "42\u3164" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const facts = within(await findReview());
+  expect(facts.getByText("42\\u3164")).toBeTruthy();
+  expect(facts.queryByText("42")).toBeNull();
+  expect(facts.getByText("5 bytes, shown exactly as signed")).toBeTruthy();
+});
+
 test("an account signed by other keys than its own (a rotation, a second key, a multisig) drafts the send with the account signer", async () => {
   const signer = vi.fn(async () => { keys.add(77); return 77; });
   mount(WALLET, signer);

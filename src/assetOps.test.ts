@@ -254,8 +254,37 @@ test("taking a swap shows what is given and got in the names of the assets", asy
   const shown = await review(swapTakerRequest(platform, offerFile, offer, { [GLD.id]: GLD }, ""));
   expect(asked.map(call => call.name)).toContain("id_check_offer_expiry");
   expect(asked.find(call => call.name === "id_draft_swap")!.args["offerFile"]).toBe(offerFile);
-  expect(JSON.stringify(shown.rows)).toContain("5 GLD");
-  expect(JSON.stringify(shown.rows)).toContain("1 ROOT");
+  expect(JSON.stringify(shown.rows)).toContain("5 GLD (asset eeee\u2026eeee, named by its creator)");
+  expect(shown.rows.find(row => row.label === "You pay")!.value).toBe("1 ROOT");
+  expect(shown.lookAlike).toBeUndefined();
+  expect(shown.rows.some(row => row.label === "Check the asset")).toBe(false);
+});
+
+test("a swap side that is an asset named like the coin reads differently from the coin and needs the holder's confirmation", async () => {
+  const FAKE_ROOT: AssetRef = { id: "cc".repeat(32), symbol: "ROOT", decimals: 18 };
+  const offerFile = JSON.stringify({ id: "dc".repeat(32), maker: FIRST, give: { asset: FAKE_ROOT.id, amount: "1000000000000000000000" }, want: { asset: GLD.id, amount: "500" }, expiryHeight: 99, makerNonce: "3" });
+  const offer = parseOfferSummary(offerFile);
+  const { platform } = plugin({ kind: "swap", operation: { offer: { id: offer.id, maker: FIRST, give: offer.give, want: offer.want, expiryHeight: 99, makerNonce: "3" } } });
+  const real = parseOfferSummary(JSON.stringify({ ...JSON.parse(offerFile), give: { asset: ROOT_REF.id, amount: "1000000000000000000000" } }));
+  const realPlugin = plugin({ kind: "swap", operation: { offer: { id: real.id, maker: FIRST, give: real.give, want: real.want, expiryHeight: 99, makerNonce: "3" } } });
+  const names = { [GLD.id]: GLD, [FAKE_ROOT.id]: FAKE_ROOT };
+  const fake = await review(swapTakerRequest(platform, offerFile, offer, names, ""));
+  const coin = await review(swapTakerRequest(realPlugin.platform, "file", real, names, ""));
+  const get = (shown: { rows: readonly { label: string; value: string }[] }) => shown.rows.find(row => row.label === "You get")!.value;
+  expect(get(coin)).toBe("1000 ROOT");
+  expect(get(fake)).toBe("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(get(fake)).not.toBe(get(coin));
+  expect(coin.lookAlike).toBeUndefined();
+  expect(fake.lookAlike).toContain("This is not the network's coin");
+  expect(fake.rows.find(row => row.label === "Check the asset")!.value).toBe(fake.lookAlike);
+  expect(fake.rows.find(row => row.label === "You get")!.note).toContain(FAKE_ROOT.id);
+  // On the test network the coin is tROOT; an asset named TROOT, R00T or ROOT is flagged there too.
+  for (const symbol of ["TROOT", "R00T", "ROOT", "TR00T1"]) {
+    const look = { ...FAKE_ROOT, symbol };
+    const shown = await review(swapTakerRequest(platform, offerFile, offer, { [GLD.id]: GLD, [look.id]: look }, "", "tROOT"));
+    expect(shown.lookAlike).toBeDefined();
+    expect(get(shown)).toContain(`${symbol} (asset cccc\u2026cccc, named by its creator)`);
+  }
 });
 
 test("key operations take other wallets' keys, show their key ids, and need two to five different members", async () => {

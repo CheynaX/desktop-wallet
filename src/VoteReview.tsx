@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChartPie, ChevronDown, Coins, Globe2, Hash, WalletMinimal } from "lucide-react";
 import type { VoteEntry } from "./chainTypes";
-import { walletCopy as copy } from "./shared/wallet-ops/copy";
+import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import type { Review } from "./shared/wallet-ops/transferSession";
 import { ValidatorBadge } from "./ValidatorBadge";
@@ -95,7 +95,7 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
     <dl className="vote-facts">
       <div><dt><WalletMinimal aria-hidden="true" />From</dt><dd><code>{safeText(preview.sender)}</code></dd></div>
       <div><dt><Globe2 aria-hidden="true" />Network</dt><dd>{safeText(preview.network)} · Chain {preview.chainId}</dd></div>
-      {preview.memo && <div><dt>Memo</dt><dd>{safeText(preview.memo)}</dd></div>}
+      {preview.memo && <div><dt>Memo</dt><dd>{safeText(preview.memo)}<small>{bytes(preview.memo)} bytes, shown exactly as signed</small></dd></div>}
       <div><dt><Hash aria-hidden="true" />Transaction ID</dt><dd><code>{preview.id}</code></dd></div>
     </dl>
     <div className="vote-footnote">
