@@ -283,14 +283,21 @@ test("every escape ends with a brace, so two different memos never read the same
   expect(astral).not.toBe(short);
   expect(safeText(`a${String.fromCodePoint(0x1F600)}`)).toBe(`a${String.fromCodePoint(0x1F600)}`);
   // Every code point is either left as it is, a doubled backslash or one escape of four to six hexadecimal digits in braces.
+  // They are read in chunks, one per call, each code point followed by a bar (which no escape contains and which is left as it is).
   let escaped = 0;
-  for (let code = 0; code <= 0x10FFFF; code += 1) {
-    const char = String.fromCodePoint(code);
-    const shown = safeText(char);
-    if (shown === char) continue;
-    expect(shown === "\\\\" || /^\\u\{[0-9A-F]{4,6}\}$/.test(shown), `U+${code.toString(16)}`).toBe(true);
-    if (shown !== "\\\\") expect(Number.parseInt(shown.slice(3, -1), 16)).toBe(code);
-    escaped += 1;
+  for (let start = 0; start <= 0x10FFFF; start += 0x4000) {
+    const codes: number[] = [];
+    for (let code = start; code < Math.min(start + 0x4000, 0x110000); code += 1) if (code !== 0x7C) codes.push(code);
+    const shown = safeText(codes.map(code => `${String.fromCodePoint(code)}|`).join("")).split("|");
+    shown.pop();
+    expect(shown.length).toBe(codes.length);
+    codes.forEach((code, index) => {
+      const char = String.fromCodePoint(code);
+      if (shown[index] === char) return;
+      const ok = shown[index] === "\\\\" || (/^\\u\{[0-9A-F]{4,6}\}$/.test(shown[index]!) && Number.parseInt(shown[index]!.slice(3, -1), 16) === code);
+      if (!ok) throw new Error(`U+${code.toString(16)} is shown as ${shown[index]}`);
+      escaped += 1;
+    });
   }
   expect(escaped).toBeGreaterThan(100_000);
 });
