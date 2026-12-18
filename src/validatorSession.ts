@@ -21,6 +21,7 @@ import {
 import type { PqLink, StateReader, TransactionPreview, TrustedChain, TxState } from "./shared/wallet-ops/pqSend";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import {
   draftRegistration, draftResignation, newValidatorKeys, refusalSentence, releaseValidatorKeys, saveValidatorKeys, validatorRefusal,
@@ -103,7 +104,11 @@ export class ValidatorSession {
   #closed = false;
   #stopWatch: (() => void) | null = null;
 
-  constructor(deps: ValidatorDeps) { this.#deps = deps; }
+  constructor(deps: ValidatorDeps) {
+    this.#deps = deps;
+    // An earlier send of this wallet that got no answer is still unsettled in a new session: it is kept for the chain and the address.
+    if (unresolvedSend(deps.wallet.address, deps.pin) !== undefined) this.#view = { ...this.#view, unknown: true };
+  }
 
   get view(): ValidatorView { return this.#view; }
   get #ticker(): string { return nativeTicker(this.#deps.pin); }
@@ -315,8 +320,13 @@ export class ValidatorSession {
   async #send(id: string, from: ValidatorReview): Promise<void> {
     const handle = this.#signed;
     if (handle === null || !this.#link) return;
+    const { address } = this.#deps.wallet;
+    const previous = unresolvedSend(address, this.#deps.pin);
+    // The id is recorded before submitting, so that the wallet keeps the warning even if this try never gets an answer.
+    holdUnresolved(address, id, this.#deps.pin);
     this.#set({ status: "Sending to the network…" });
     const done = async () => {
+      if (unresolvedSend(address, this.#deps.pin) === id) settleUnresolved(address, undefined, this.#deps.pin);
       // The keys are no longer needed: the files are written and checked, and the transaction is signed and in
       // the network's hands. Release them now (seeds and passphrase are wiped natively), not when the page closes.
       await this.#releaseKeys();
@@ -331,6 +341,12 @@ export class ValidatorSession {
       await done();
     } catch (reason) {
       const refusal = validatorRefusal(reason);
+      const unanswered = sendOutcomeUnknown(reason);
+      // A try that got an answer (a refusal that is final for this transaction) leaves the send the wallet was tracking where it is.
+      if (!sendWasAdmitted(reason) && !unanswered && unresolvedSend(address, this.#deps.pin) === id) {
+        if (previous !== undefined) holdUnresolved(address, previous, this.#deps.pin);
+        else settleUnresolved(address, undefined, this.#deps.pin);
+      }
       if (sendWasAdmitted(reason)) {
         this.#signed = null;
         await releaseSigned(this.#deps.platform, handle);
@@ -338,13 +354,13 @@ export class ValidatorSession {
       } else if (refusal || sendNeedsNewDraft(reason)) {
         this.#signed = null;
         await releaseSigned(this.#deps.platform, handle);
-        const maybe = this.#view.unknown || sendOutcomeUnknown(reason);
+        const maybe = this.#view.unknown || previous !== undefined || unanswered;
         await this.#dropReview(null);
         const sentence = refusal ? refusalSentence(refusal, from.operation, this.#ticker) : pqErrorText(reason, "The network did not take the transaction.", this.#ticker);
         this.#set({ unknown: maybe, refusal: refusal ?? null, error: keepUncertainty(sentence, maybe) });
       } else {
-        const earlier = this.#view.unknown;
-        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", this.#ticker), earlier) });
+        const earlier = this.#view.unknown || previous !== undefined;
+        this.#set({ kept: true, unknown: earlier || unanswered, error: keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", this.#ticker), earlier) });
       }
     }
   }

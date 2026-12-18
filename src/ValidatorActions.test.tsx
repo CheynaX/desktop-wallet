@@ -5,9 +5,12 @@ import { lockAll } from "./keys";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import { ValidatorSession } from "./validatorSession";
+import { PqError } from "./pqKeys";
+import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, WINDOWS_FILES, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); forgetUnresolved(); });
 
 const none = { name: null, vote: [], validator: false, nonce: 0n };
 
@@ -390,4 +393,53 @@ test("changing a validator key is not offered; the plain sentence stands in its 
   screenFor({ identity: none, props: { account: accountOperations } });
   expect((await registerButton()).disabled).toBe(true);
   expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
+});
+
+// ---- an earlier send that is not settled ---------------------------------------------------------------------
+
+test("a validator operation opened while an earlier send of the wallet is unsettled shows the warning on the details and on the review, and an admitted send clears it", async () => {
+  holdUnresolved(FUNDED_ADDRESS, "ee".repeat(32), pin);
+  const { log } = screenFor({ identity: asValidator, props: { status: "active" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "View activity" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+  expect(log).toContain("id_signed_submit");
+});
+
+test("a validator operation without an unsettled send shows no warning", async () => {
+  screenFor({ identity: asValidator, props: { status: "active" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("after a send that got no answer and Do not send, the next review of a validator operation still shows the warning", async () => {
+  screenFor({ identity: asValidator, props: { status: "active" }, platform: { overrides: { id_signed_submit: () => { throw new PqError("Timeout", "no answer"); } } } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Do not send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED));
+  fireEvent.click(await screen.findByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+});
+
+test("a refused retry while an earlier send is unsettled keeps the tracked id and the sentence", async () => {
+  holdUnresolved(FUNDED_ADDRESS, "ee".repeat(32), pin);
+  screenFor({ identity: asValidator, props: { status: "active" }, platform: { overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
+  expect(screen.getByRole("alert").textContent).not.toContain("Nothing was sent");
+  expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe("ee".repeat(32));
 });

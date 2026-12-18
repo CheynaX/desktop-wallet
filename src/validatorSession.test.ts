@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { PqError } from "./shared/wallet-ops/errors";
 import { ValidatorSession, type ValidatorDeps } from "./validatorSession";
+import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID_KEY, ROOT, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
 
 const form = { name: "alder", heldName: null, passphrase: "correct horse battery", again: "correct horse battery" };
@@ -365,5 +367,75 @@ describe("the watch of the sent transaction", () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(history.mock.calls.length).toBe(reads + 1);
     await session.close();
+  });
+});
+
+describe("an earlier send that got no answer", () => {
+  afterEach(() => { forgetUnresolved(); });
+  const EARLIER = "ee".repeat(32);
+  const unanswered = () => { throw new PqError("Timeout", "The node did not answer."); };
+
+  test("a send that got no answer is kept for the wallet, so a new session starts with the warning", async () => {
+    const { session } = open({ overrides: { id_signed_submit: unanswered } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.unknown).toBe(true);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeDefined();
+    expect(open().session.view.unknown).toBe(true);
+  });
+
+  test("a session opened while an earlier send of the wallet is unsettled starts with the warning, and an admitted send settles it", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open();
+    expect(session.view.unknown).toBe(true);
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.stage).toBe("sent");
+    expect(session.view.unknown).toBe(false);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+  });
+
+  test("a wallet without an earlier send starts without the warning", () => {
+    expect(open().session.view.unknown).toBe(false);
+  });
+
+  test("a later try that the node refuses outright does not replace the tracked send, and the sentence stays", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.unknown).toBe(true);
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
+    expect(session.view.error).not.toContain("Nothing was sent");
+  });
+
+  test("a try with no earlier send that is refused outright leaves nothing tracked", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+    expect(session.view.unknown).toBe(false);
+  });
+
+  test("a later try that gets no answer tracks the newer send", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: unanswered } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.kept).toBe(true);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).not.toBe(EARLIER);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeDefined();
+  });
+
+  test("a kept transaction that is refused with an answer leaves the earlier unanswered send tracked", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw new PqError("Internal", "the node said no"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.kept).toBe(true);
+    expect(session.view.unknown).toBe(true);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
   });
 });
