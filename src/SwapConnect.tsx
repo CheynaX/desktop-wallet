@@ -1,12 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { subscribeLocks } from "./keys";
 import { Confirm, Facts, Note, Section, type DataProps } from "./requestKit";
+import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { assertDeadline, SWAP_ORIGIN, SwapSession, type SwapRequest } from "./swapProtocol";
 import { loadReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
+import { safeText } from "./walletData";
 import { prepareSwap, requireSwapNetwork, SwapRefusal, type SwapReview, type Trade } from "./swapTrade";
 
 type Review = { request: SwapRequest; shown: SwapReview };
+/** The coin is written tROOT on the Testnet, the only network Swap runs on. */
+const TICKER = "tROOT";
+/** The sentence for a side that reads like the coin; null when neither side does (or the request carries no trade). */
+const lookAlikeOf = (trade: Trade | undefined) => (trade ? lookAlikeWarning([trade.send, trade.receive], TICKER) : null);
+const sideText = (side: Trade["send"], amount: string) => valueText({ id: side.id, symbol: safeText(side.symbol) }, TICKER, exactAmount(BigInt(amount), side.decimals));
 
 function TradeFacts({ trade }: { trade: Trade }) {
   const taking = trade.takerNonce !== undefined;
@@ -15,10 +22,11 @@ function TradeFacts({ trade }: { trade: Trade }) {
   return <>
     <Facts label="Exchange details" rows={[
       { label: "Maker", value: trade.maker, mono: true },
-      { label: "You send", value: `${exactAmount(BigInt(send.amount), trade.send.decimals)} ${trade.send.symbol}`, note: `${send.amount} base units` },
+      { label: "You send", value: sideText(trade.send, send.amount), note: `${send.amount} base units` },
       { label: "Send asset ID", value: send.asset, mono: true },
-      { label: "You receive", value: `${exactAmount(BigInt(receive.amount), trade.receive.decimals)} ${trade.receive.symbol}`, note: `${receive.amount} base units` },
+      { label: "You receive", value: sideText(trade.receive, receive.amount), note: `${receive.amount} base units` },
       { label: "Receive asset ID", value: receive.asset, mono: true },
+      ...(lookAlikeOf(trade) === null ? [] : [{ label: "Check the asset", value: lookAlikeOf(trade)! }]),
       { label: "Network fee", value: `${exactAmount(BigInt(trade.fee), 18)} tROOT`, note: taking ? "Paid separately by you" : "Signing is free. The taker pays the fee." },
       { label: "Maker nonce", value: trade.makerNonce },
       ...(trade.takerNonce ? [{ label: "Your next nonce", value: trade.takerNonce }] : []),
@@ -65,6 +73,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
   const [link, setLink] = useState("");
   const [review, setReview] = useState<Review | null>(null);
   const [matches, setMatches] = useState(false);
+  const [assetChecked, setAssetChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
@@ -78,7 +87,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
     session.disconnect();
     epoch.current++;
     working.current = false;
-    setLink(""); setMatches(false); setReview(null); setBusy(false);
+    setLink(""); setMatches(false); setAssetChecked(false); setReview(null); setBusy(false);
     setNotice("Disconnected. Start a new connection on Swap."); setProblem("");
   }
 
@@ -108,7 +117,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
 
   function begin() {
     working.current = true;
-    setBusy(true); setProblem(""); setNotice(""); setMatches(false);
+    setBusy(true); setProblem(""); setNotice(""); setMatches(false); setAssetChecked(false);
     const id = epoch.current;
     const active = () => epoch.current === id;
     return {
@@ -142,7 +151,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
   }
 
   async function decide(approve: boolean) {
-    if (!review || working.current || (approve && !matches)) return;
+    if (!review || working.current || (approve && (!matches || (lookAlikeOf(review.shown.trade) !== null && !assetChecked)))) return;
     const job = begin();
     const { request, shown } = review;
     let started = false;
@@ -197,9 +206,10 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
       {review.shown.trade ? <TradeFacts trade={review.shown.trade} />
         : <Note>Share this public address with the current Swap tab. You’ll review every offer and transaction separately. Connecting costs 0 tROOT.</Note>}
       <Confirm checked={matches} onChange={setMatches}>I started this request and the code matches.</Confirm>
+      {lookAlikeOf(review.shown.trade) !== null && <Confirm checked={assetChecked} onChange={setAssetChecked}>{LOOK_ALIKE_CONFIRM}</Confirm>}
       <div className="flow-actions">
         <button className="button button-secondary" type="button" disabled={busy} onClick={() => void decide(false)}>Decline</button>
-        <button className="button button-primary" type="button" disabled={busy || !matches} onClick={() => void decide(true)}>{action[review.request.method]}</button>
+        <button className="button button-primary" type="button" disabled={busy || !matches || (lookAlikeOf(review.shown.trade) !== null && !assetChecked)} onClick={() => void decide(true)}>{action[review.request.method]}</button>
       </div>
     </Section> : <Section title={session.connected ? "Connected to Swap" : "Connect to Swap"} onExit={onExit}>
       <div className="flow-form swap-form">

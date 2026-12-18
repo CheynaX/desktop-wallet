@@ -5,6 +5,7 @@
 
 import { ask, slotTime } from './chainReads';
 import type { AssetRelease } from './chainReads';
+import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
 import { transactionFinality, type HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { formatCalendarDate, readCalendarMode, type CalendarMode } from './calendar';
@@ -66,7 +67,8 @@ function currencyOf(value: unknown, ticker: string): Currency | null {
 }
 
 const unitsOf = (value: unknown): bigint | null => (typeof value === 'string' && /^-?(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : null);
-const show = (amount: bigint, currency: Currency | null): string => (currency ? `${exactAmount(amount, currency.decimals)} ${currency.symbol}` : `${amount} base units`);
+/** An amount: the coin with its ticker alone, any other asset with its short id and the words "named by its creator" (so a made asset never reads like the coin). */
+const show = (amount: bigint, currency: Currency | null): string => (currency ? valueText(currency, currency.symbol, exactAmount(amount, currency.decimals)) : `${amount} base units`);
 const shortId = (value: string): string => (value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : value);
 const keyShort = (value: unknown): string => (typeof value === 'string' && value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : asText(value, '?'));
 
@@ -334,6 +336,9 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     default: break;
   }
   if (!mine && sender) { if (!lines.some(entry => entry.label === 'From')) account('From', sender); }
+  // An asset on the row whose symbol equals or resembles the coin's ticker is said not to be the coin.
+  const lookAlike = lookAlikeWarning(ops.flatMap(op => (op.currency ? [op.currency] : [])), ticker);
+  if (lookAlike !== null) line('Check the asset', lookAlike);
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
   return {
     id, height: block['index'] as number, type, sender, fee, memo: asText(meta['memo']), finalized, headline, direction, lines,

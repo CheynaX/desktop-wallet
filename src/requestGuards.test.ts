@@ -189,14 +189,14 @@ test("a time lock and a hash lock are described to the account they are for, as 
   const release = { epochUnix: 1_700_000_000, blockTime: 8 };
   const debit = { type: "TIME_LOCK_TRANSFER", account: { address: FIRST }, amount: { value: "-30", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } } }, metadata: { lock_id: LOCK } };
   const timeLock = describeTransaction(txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "20", unlock_slot: 5_000 }, { recipient: FIRST, amount: "10", unlock_slot: 5_000 }] }, FIRST, [debit]), OWN, release)!;
-  expect(timeLock.headline).toBe("Time lock received · 20 TNY");
+  expect(timeLock.headline).toBe("Time lock received · 20 TNY (asset eeee…eeee, named by its creator)");
   expect(timeLock.direction).toBe("received");
   expect(timeLock.lines.filter(line => line.label.startsWith("To")).map(line => line.value)).toEqual([expect.stringContaining(OWN)]);
   const hash = describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), OWN, release)!;
-  expect(hash.headline).toBe("Hash lock received · 8 TNY");
+  expect(hash.headline).toBe("Hash lock received · 8 TNY (asset eeee…eeee, named by its creator)");
   expect(hash.direction).toBe("received");
   // The sender still reads their own lock as before.
-  expect(describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), FIRST, release)!.headline).toBe("Hash lock · 8 TNY");
+  expect(describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), FIRST, release)!.headline).toBe("Hash lock · 8 TNY (asset eeee…eeee, named by its creator)");
 });
 
 test("the open locks sent to an account are traced to the transactions that opened them, newest first and once each", async () => {
@@ -219,7 +219,7 @@ test("the open locks sent to an account are traced to the transactions that open
   });
   const rows = await incomingLockRowsFrom(reader, OWN);
   expect(rows.map(row => row.id)).toEqual([third, LOCK]);
-  expect(rows.map(row => row.headline)).toEqual(["Hash lock received · 5 TNY", "Time lock received · 10 TNY"]);
+  expect(rows.map(row => row.headline)).toEqual(["Hash lock received · 5 TNY (asset eeee…eeee, named by its creator)", "Time lock received · 10 TNY (asset eeee…eeee, named by its creator)"]);
   expect(search).toHaveBeenCalledTimes(2);
   expect((await incomingLockRowsFrom(reader, OWN, 1)).map(row => row.id)).toEqual([third]);
 });

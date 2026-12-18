@@ -137,14 +137,15 @@ export function formatAmount(net: Network, units: bigint): string {
  * formatting and other invisible format characters (also the letters and marks that are drawn as nothing,
  * such as the Hangul fillers and the variation selectors, the braille blank, and unassigned, private-use and
  * surrogate code points), every space but the ASCII space and every
- * space of a run of two or more ASCII spaces are written as `\uXXXX`, and a backslash as `\\`, as
+ * space of a run of two or more ASCII spaces are written as `\u{XXXX}` (the code point in hexadecimal, at least four digits, with the closing brace), and a backslash as `\\`, as
  * the SDK writes the lines of `draft.summary`. React already escapes HTML; this stops text that
  * reorders, splits or pads what the holder reads, such as a memo with U+202E that shows an address
  * backwards, or a run of blank space that pushes text out of sight.
  */
 export function safeText(text: string): string {
   // The same characters as the SDK's own escaping of `draft.summary.lines`.
-  const escape = (char: string) => `\\u${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
+  // Every escape ends with a brace, so a code point above U+FFFF and a short one followed by a digit never read the same.
+  const escape = (char: string) => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}}`;
   return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\p{Cn}\p{Co}\p{Cs}\u2800]|(?! )\p{Zs}| {2,}/gu, (match) =>
     match === "\\" ? "\\\\" : match.startsWith(" ") ? escape(" ").repeat(match.length) : escape(match));
 }
