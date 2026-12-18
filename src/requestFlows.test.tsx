@@ -537,6 +537,26 @@ test("a validator key change and the reward share are desktop pages with their o
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+test("the reward share review says when the terms take effect, with an estimate from the network's epoch, and that the validator pays the voters", async () => {
+  const post = async (_base: string, route: string) => { if (route === "/network/configuration") return { epoch_unix: 1_767_225_600, milestone: {}, seedbed: {} }; throw new Error(route); };
+  const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined, post };
+  vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 18, 12));
+  const { props } = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } }, { reader });
+  render(<ShareDeclareFlow {...props} />);
+  expect(screen.getByText(/Declaring only records the terms\..*you must send the voters' payments yourself/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  // The epoch is read once the page shows: the review waits for it only by the time it is asked for.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  const meaning = within(screen.getByLabelText("What you sign")).getByText("What it means").nextElementSibling?.textContent ?? "";
+  expect(meaning).toContain("(estimated: 2026-12-24 00:00:00 UTC)");
+  expect(meaning).toContain("7-day schedule");
+  expect(meaning).toContain("The network does not pay the voters");
+  expect(meaning).not.toContain("From the next payout round");
+  vi.restoreAllMocks();
+});
+
 test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {
   const otherId = "f".repeat(64);
   const reader = {
