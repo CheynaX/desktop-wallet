@@ -8,7 +8,8 @@ import type { FillMax } from "./MaxAmount";
 import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
 import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
-import { walletCopy as copy } from "./shared/wallet-ops/copy";
+import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
+import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -137,6 +138,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
   const busy = view.busy || opening || checkingVote || checkingMax || checkingNames;
   const flagged = !!voteTable?.flagged.length;
+  // An asset on this review reads like the network's coin: the holder ticks that the asset ids were compared before signing.
+  const lookAlike = view.review?.kind === "transaction" ? view.review.details.lookAlike : undefined;
+  const [lookAlikeSeenFor, setLookAlikeSeenFor] = useState<string | null>(null);
+  const reviewId = view.review?.kind === "transaction" ? view.review.preview.id : null;
+  const lookAlikeOpen = lookAlike !== undefined && !view.kept && lookAlikeSeenFor !== reviewId;
   // Keep quotes and unchecked balance changes on Details, away from the signing controls.
   const stage = checkingMax ? 0 : steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
@@ -230,7 +236,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   }
 
   async function confirm() {
-    if (starting.current || busy || flagged || (!view.kept && recipientNames?.blocked)) return;
+    if (starting.current || busy || flagged || lookAlikeOpen || (!view.kept && recipientNames?.blocked)) return;
     starting.current = true;
     setMessage("");
     try {
@@ -282,9 +288,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
             }} />
         : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
+      {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || lookAlikeOpen || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} ${doneWord(sentAmount.current.label)}. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
@@ -350,7 +357,7 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
           ? <RecipientAddress name={name} address={safeText(row.value)} /> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>;
       })}
       {transaction && <>
-        <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
+        <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}{transaction.preview.memo !== "" && <small>{bytes(transaction.preview.memo)} bytes, shown exactly as signed</small>}</dd></div>
         <div><dt>Fee</dt><dd>{transaction.shown.fee} {ticker}
           {transaction.preview.kind === "name-register" && <small>Includes the name registration surcharge.</small>}
           {transaction.preview.kind === "name-claim" && <small>Includes the name claim surcharge.</small>}

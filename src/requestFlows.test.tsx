@@ -326,6 +326,43 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   expect(command).not.toHaveBeenCalled();
 });
 
+test("taking an offer for an asset named like the coin tells it from the coin and waits for the holder's tick before signing", async () => {
+  const FAKE = { id: "cc".repeat(32), symbol: "ROOT", decimals: 18 };
+  const MAKER = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
+  const offer = { id: "dc".repeat(32), maker: MAKER, give: { asset: FAKE.id, amount: "1000000000000000000000" }, want: { asset: GOLD.id, amount: "500" }, expiryHeight: 99, makerNonce: "3" };
+  const reader = {
+    ...lockReader([]),
+    post: async (base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset") {
+        const asset = body["asset_id"] === FAKE.id ? FAKE : GOLD;
+        return { asset: { currency: { symbol: asset.symbol, decimals: asset.decimals, metadata: { asset_id: asset.id } }, supply: "1" } };
+      }
+      return lockReader([]).post(base, route, body);
+    },
+  };
+  const made = account({ kind: "swap", operation: { offer } }, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => name === "id_offer_read" ? JSON.stringify(offer) : origCmd?.(name, args)) as never);
+  render(<SwapPage {...made.props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Take an offer" }));
+  fireEvent.change(await screen.findByLabelText("Offer file"), { target: { value: JSON.stringify(offer) } });
+  fireEvent.click(screen.getByRole("button", { name: "Read the offer" }));
+  const facts = within(await screen.findByLabelText("The offer"));
+  expect(facts.getByText("You get").nextElementSibling?.textContent).toContain("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(facts.getByText("Check the asset").nextElementSibling?.textContent).toContain("This is not the network's coin");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and send" }) as HTMLButtonElement;
+  const review = within(screen.getByLabelText("What you sign"));
+  expect(review.getByText("You get").nextElementSibling?.textContent).toContain("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(review.getByText("Check the asset")).toBeTruthy();
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(sign);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked the asset ids/ }));
+  expect(sign.disabled).toBe(false);
+});
+
 test("making a swap offer fails closed without a live height, refreshes before review and signing, and invalidates aged drafts", async () => {
   // 1. Missing live height refuses before drafting.
   const offlineReader = { ...lockReader([]), status: async () => { throw new Error("offline"); } };

@@ -594,7 +594,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           <div><dt>Transaction id</dt><dd><code>{review.preview.id}</code></dd></div>
           <div><dt>From</dt><dd><code>{review.preview.sender}</code></dd></div>
           {review.preview.operation.outputs.map((line, index) => <div key={index}><dt>{review.preview.operation.outputs.length === 1 ? "To" : `To (${index + 1})`}</dt><dd><RecipientAddress name={recipients.named ? recipients.reviewed?.[index]?.name : undefined} address={safeText(line.address)} /><small>{review.shown.payments[index]} {symbol} · {line.amount} base units</small></dd></div>)}
-          <div><dt>Memo</dt><dd>{review.preview.memo === "" ? "No memo" : safeText(review.preview.memo)}</dd></div>
+          <div><dt>Memo</dt><dd>{review.preview.memo === "" ? "No memo" : safeText(review.preview.memo)}{review.preview.memo !== "" && <small>{bytes(review.preview.memo)} bytes, shown exactly as signed</small>}</dd></div>
           <div><dt>Fee</dt><dd>{review.shown.fee} {symbol}<small>The network's fee floor ({review.shown.floor} {symbol}); this wallet pays the floor.</small></dd></div>
           <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
           <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>

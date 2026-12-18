@@ -161,5 +161,5 @@ test("the swap review words the fee and both sides with the ticker of the chain"
   const review = request.check(made.preview, made);
   expect(review.rows.find(row => row.label === "You pay")?.value).toBe("1 tROOT");
   expect(review.rows.find(row => row.label === "What it means")?.value).toContain("in tROOT.");
-  expect(review.rows.find(row => row.label === "You get")?.value).toBe("5 GLD");
+  expect(review.rows.find(row => row.label === "You get")?.value).toBe("5 GLD (asset eeee\u2026eeee, named by its creator)");
 });
