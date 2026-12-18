@@ -416,13 +416,70 @@ test("sharing: terms in force, intervals, and a shortfall in words with an icon,
   expect(document.body.textContent).toContain("1 of 1 closed intervals show a shortfall.");
   const table = screen.getByRole("table", { name: "Sharing intervals, newest first" });
   const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
-  expect(rows[0]).toEqual(["2026-12-09 to 2026-12-09", "Closed", "5.32 ROOT", "1.064 ROOT", "1.064 ROOT", "0.3394 ROOT", "0.7246 ROOT", "31.89%"]);
+  expect(rows[0]).toEqual(["2026-12-09 to 2026-12-09", "Closed", `20% · Daily ${term.payout_address}`, "5.32 ROOT", "1.064 ROOT", "1.064 ROOT", "0.3394 ROOT", "0.7246 ROOT", "31.89%"]);
   expect(rows[1]![1]).toBe("Settling");
   const flag = document.querySelector(".validator-flags li")!;
   expect(flag.textContent).toContain("Voters were paid 0.7246 ROOT less than the declared share");
   expect(flag.querySelector("svg")).not.toBeNull();
   expect(document.querySelectorAll(".validator-flags li")).toHaveLength(1);
   expect(document.body.textContent).toContain("does not rank or judge");
+});
+
+const P1 = "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6";
+const P2 = "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj";
+const declaration = (height: number, bp: number, days: number, payout: string, effectiveFromMs: number) => ({ block_identifier: { index: height, hash: "6".repeat(64) }, timestamp: 1, transaction_identifier: { hash: "7".repeat(64) }, share_basis_points: bp, interval_days: days, payout_address: payout, effective_from_ms: effectiveFromMs, effective_from_seconds: 0 });
+const termsAnswer = (inForce: ReturnType<typeof declaration>, timeline: ReturnType<typeof declaration>[]) => readTerms({ block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, in_force: inForce, terms: timeline, total_count: timeline.length });
+const interval = (day: number, terms: { bp: number; days: number; payout: string }, state: "closed" | "settling" = "closed") => ({
+  start_seconds: 1, end_seconds: 2, start_ms: Date.UTC(2026, 11, day), end_ms: Date.UTC(2026, 11, day + 1), state, terms: { share_basis_points: terms.bp, interval_days: terms.days, payout_address: terms.payout },
+  pool: "100", owed: "20", expected: "20", credited: "20", shortfall: "0", paid_total: "0", ratio_ppm: 1_000_000, ...(state === "closed" ? { shows_shortfall: false } : {}), snapshots: 1,
+});
+
+test("sharing: a declaration that never takes force is marked, not shown with an 'in force from' date", async () => {
+  const weekly = declaration(28_447, 9800, 7, P1, Date.UTC(2026, 11, 18, 18));
+  const daily = declaration(33_850, 9500, 1, P1, Date.UTC(2026, 11, 16, 18));
+  show(reads({ terms: async () => termsAnswer(daily, [weekly, daily]) }));
+  open("Sharing");
+  await screen.findByText("95% shared with voters");
+  const table = screen.getByRole("table", { name: "Declared terms, oldest first" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows[0]![0]).toBe("28447");
+  expect(rows[0]![4]).toBe("Never in force: replaced by the declaration at height 33850");
+  expect(rows[1]![4]).toBe("2026-12-16 18:00:00 UTC");
+  expect(table.textContent).not.toContain("2026-12-18");
+});
+
+test("sharing: each interval shows its own share, length and payout address, and a settling one paid from another address says so", async () => {
+  const weekly = { bp: 2000, days: 7, payout: P1 };
+  const dailyTerms = { bp: 1500, days: 1, payout: P2 };
+  const sharing = { block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, total_count: 2, intervals: [interval(11, dailyTerms, "settling"), interval(4, weekly, "settling")],
+    summary: { closed_intervals: 0, intervals_with_shortfall: 0, expected: "0", credited: "0", shortfall: "0", ratio_ppm: 1_000_000 } };
+  show(reads({ terms: async () => termsAnswer(declaration(40, 1500, 1, P2, Date.UTC(2026, 11, 7)), [declaration(30, 2000, 7, P1, Date.UTC(2026, 11, 4)), declaration(40, 1500, 1, P2, Date.UTC(2026, 11, 7))]), sharing: async () => readSharing(sharing) }));
+  open("Sharing");
+  const table = await screen.findByRole("table", { name: "Sharing intervals, newest first" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows.map(row => row[2])).toEqual([`15% · Daily ${P2}`, `20% · Weekly ${P1}`]);
+  expect(document.body.textContent).toContain("A settling period is paid from the address of its own terms");
+});
+
+test("sharing: every interval of the window can be reached, ten at a time, with a pager and a count", async () => {
+  const terms = { bp: 2000, days: 1, payout: P1 };
+  const answer = (offset: number, limit: number) => readSharing({
+    block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, total_count: 30,
+    intervals: Array.from({ length: Math.min(limit, 30 - offset) }, (_, at) => interval(30 - (offset + at), terms)),
+    summary: { closed_intervals: 29, intervals_with_shortfall: 3, expected: "1", credited: "1", shortfall: "0", ratio_ppm: 900_000 },
+  });
+  const sharing = vi.fn(async (_address: string, offset: number, limit: number) => answer(offset, limit));
+  show(reads({ sharing }));
+  open("Sharing");
+  await screen.findByText("Periods 1 to 10 of 30 in the last 30 days.");
+  expect(sharing).toHaveBeenLastCalledWith(expect.any(String), 0, 10);
+  expect(screen.getByText("Page 1 of 3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Older" }));
+  await screen.findByText("Periods 11 to 20 of 30 in the last 30 days.");
+  expect(sharing).toHaveBeenLastCalledWith(expect.any(String), 10, 10);
+  fireEvent.click(screen.getByRole("button", { name: "Older" }));
+  await screen.findByText("Periods 21 to 30 of 30 in the last 30 days.");
+  expect((screen.getByRole("button", { name: "Older" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 test("the section buttons are toggles and only the section shown reads", async () => {

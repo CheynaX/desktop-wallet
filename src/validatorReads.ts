@@ -317,9 +317,18 @@ export function readTerms(answer: Json): { readonly inForce: Terms | null; reado
   };
 }
 
+/**
+ * For each declaration of a timeline (oldest first, in block order), the height of the declaration that keeps it from ever
+ * taking force, or null when it does take force (indexer.md 6.1: the terms in force at a time are those of the latest
+ * declaration with `effective_from` at or before it, so a declaration is never in force when a later one takes effect no later than it).
+ */
+export function replacedBy(timeline: readonly Terms[]): readonly (number | null)[] {
+  return timeline.map((entry, at) => timeline.slice(at + 1).find(later => later.effectiveFromMs <= entry.effectiveFromMs)?.declaredAt ?? null);
+}
+
 export type SharingInterval = {
   readonly startMs: number; readonly endMs: number; readonly state: "settling" | "closed";
-  readonly shareBasisPoints: number; readonly pool: bigint; readonly owed: bigint; readonly expected: bigint; readonly credited: bigint; readonly shortfall: bigint;
+  readonly shareBasisPoints: number; readonly intervalDays: number; readonly payoutAddress: string; readonly pool: bigint; readonly owed: bigint; readonly expected: bigint; readonly credited: bigint; readonly shortfall: bigint;
   readonly ratioPpm: number; readonly showsShortfall: boolean;
 };
 export type SharingSummary = { readonly closed: number; readonly withShortfall: number; readonly ratioPpm: number };
@@ -333,6 +342,7 @@ export function readSharing(answer: Json): { readonly intervals: readonly Sharin
     const ratio = count(item["ratio_ppm"], "ratio_ppm");
     return {
       startMs: count(item["start_ms"], "start_ms"), endMs: count(item["end_ms"], "end_ms"), state, shareBasisPoints: count(terms["share_basis_points"], "share_basis_points"),
+      intervalDays: count(terms["interval_days"], "interval_days"), payoutAddress: address(terms["payout_address"], "payout_address"),
       pool: units(item["pool"], "pool"), owed: units(item["owed"], "owed"), expected: units(item["expected"], "expected"), credited: units(item["credited"], "credited"), shortfall: units(item["shortfall"], "shortfall"),
       ratioPpm: ratio, showsShortfall: item["shows_shortfall"] === true,
     };
@@ -375,7 +385,7 @@ export interface ValidatorReads {
   rounds(address: string, offset: number, limit: number): Promise<{ readonly rounds: readonly RoundEntry[]; readonly total: number; readonly stamp: Stamp }>;
   voters(address: string, offset: number, limit: number): Promise<{ readonly voters: readonly Voter[]; readonly total: number; readonly stamp: Stamp }>;
   terms(address: string): Promise<{ readonly inForce: Terms | null; readonly timeline: readonly Terms[]; readonly stamp: Stamp }>;
-  sharing(address: string): Promise<{ readonly intervals: readonly SharingInterval[]; readonly summary: SharingSummary; readonly total: number; readonly stamp: Stamp }>;
+  sharing(address: string, offset: number, limit: number): Promise<{ readonly intervals: readonly SharingInterval[]; readonly summary: SharingSummary; readonly total: number; readonly stamp: Stamp }>;
 }
 
 /** The reads over a reader, each queued on `queue`. `cancelled` stops a read that has not started. */
@@ -398,7 +408,7 @@ export function validatorReads(reader: HeartwoodReader, queue: ReadQueue = share
     rounds: (value, offset, limit) => via("indexer", "/validator/rounds", { ...who(value), offset, limit }, readRounds),
     voters: (value, offset, limit) => via("relay", "/validator/voters", { ...who(value), offset, limit }, readVoters),
     terms: value => via("indexer", "/validator/terms", { ...who(value), limit: 100 }, readTerms),
-    sharing: value => via("indexer", "/validator/sharing", { ...who(value), window_days: 30, limit: 10 }, readSharing),
+    sharing: (value, offset, limit) => via("indexer", "/validator/sharing", { ...who(value), window_days: 30, offset, limit }, readSharing),
   };
 }
 

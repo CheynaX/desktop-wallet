@@ -4,6 +4,7 @@
 // key, signature and byte; this file only words the review and compares. No validator operation is here, by rule: they
 // stay on the desktop wallet.
 
+import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { assetUnits, exactAmount } from './shared/wallet-ops/pqOperations';
 import type { OperationReview, ReviewRow } from './shared/wallet-ops/pqOperations';
 import { readDraft } from './shared/wallet-ops/pqSend';
@@ -470,7 +471,7 @@ export function offerExpiryProblem(expiry: string, tip: bigint | undefined): str
 const named = (names: Readonly<Record<string, AssetRef>>, id: string, ticker: string = ROOT_REF.symbol): AssetRef => (names[id] ? shownAsset(names[id]!, ticker) : id === ROOT_ASSET_ID ? rootRef(ticker) : { id, symbol: 'unknown asset', decimals: 0 });
 const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>, ticker: string): ReviewRow[] => {
   const asset = named(names, side.asset, ticker);
-  return [{ label, value: `${exactAmount(BigInt(side.amount), asset.decimals)} ${asset.symbol}`, note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
+  return [{ label, value: valueText(asset, ticker, exactAmount(BigInt(side.amount), asset.decimals)), note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
 };
 
 /** The taker's side of a swap: this account takes the maker's offer file. `ticker` is what the network's own coin is shown as. */
@@ -480,10 +481,13 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
     const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
     need(shown['id'] === offer.id && shown['maker'] === offer.maker && give['asset'] === offer.give.asset && give['amount'] === offer.give.amount
       && want['asset'] === offer.want.asset && want['amount'] === offer.want.amount && shown['expiryHeight'] === offer.expiryHeight && shown['makerNonce'] === offer.makerNonce);
+    const lookAlike = lookAlikeWarning([named(names, offer.give.asset, ticker), named(names, offer.want.asset, ticker)], ticker);
     return {
       title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
+      ...(lookAlike === null ? {} : { lookAlike }),
       rows: [{ label: 'Maker', value: offer.maker, mono: true },
         ...sideRows('You get', offer.give, names, ticker), ...sideRows('You pay', offer.want, names, ticker),
+        ...(lookAlike === null ? [] : [{ label: 'Check the asset', value: lookAlike }]),
         { label: 'Offer id', value: offer.id, mono: true },
         { label: 'Expiry block', value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
         { label: 'What it means', value: `Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ${ticker}.` }],

@@ -247,6 +247,33 @@ test("shows chain text without characters that reorder or split it", () => {
   expect(safeText("one space, then  two")).toBe("one space, then\\u0020\\u0020two");
 });
 
+// The refused code points of the asset specification (heartwood-core docs/spec/assets.md, section 3): 22 ranges, 4,245 code points.
+const HIDDEN_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0000, 0x001F], [0x007F, 0x009F], [0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x115F, 0x1160], [0x17B4, 0x17B5],
+  [0x180B, 0x180F], [0x200B, 0x200F], [0x2028, 0x2029], [0x202A, 0x202E], [0x2060, 0x206F], [0x2800, 0x2800], [0x3164, 0x3164],
+  [0xFE00, 0xFE0F], [0xFEFF, 0xFEFF], [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0xFFF9, 0xFFFB], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A],
+  [0xE0000, 0xE0FFF],
+];
+
+test("a memo of 42 followed by any hidden code point is never shown as 42 followed by that code point", () => {
+  let checked = 0;
+  for (const [low, high] of HIDDEN_RANGES) {
+    for (let code = low; code <= high; code += 1) {
+      const memo = `42${String.fromCodePoint(code)}`;
+      expect(safeText(memo)).not.toBe(memo);
+      expect(safeText(memo)).not.toBe("42");
+      expect(safeText(memo).startsWith("42\\u")).toBe(true);
+      checked += 1;
+    }
+  }
+  expect(checked).toBe(4245);
+  // Ordinary text is untouched.
+  expect(safeText("Hello, world 123 ñ é 日本語 é")).toBe("Hello, world 123 ñ é 日本語 é");
+  expect(safeText("42\u3164")).toBe("42\\u3164");
+  expect(safeText("42\u2800")).toBe("42\\u2800");
+  expect(safeText("42\uFE0F")).toBe("42\\uFE0F");
+});
+
 test("escapes a memo as the review lines of what is signed escape it", () => {
   // The same memo is shown in a draft's review lines and in the history. The SDK's lines escape it as
   // `safeText` does: the escaped form below is the one the SDK wrote for this memo, recorded once.
