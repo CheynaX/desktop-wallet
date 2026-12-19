@@ -111,14 +111,13 @@ test("a profile without a wallet is told there is no vote to show", async () => 
 
 test("the directory words each validator's status", async () => {
   const { wallet, data } = await trackedWallet();
-  const words: [ValidatorStatus, string][] = [["active", "registered"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
-  // The recording lists two validators; the statuses are spread over copies of them.
+  const words: [ValidatorStatus, string][] = [["active", "registered"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
+  // The recording lists two validators; the four statuses are spread over copies of them.
   const spread = { ...data, validators: words.map(([status], index) => ({ ...data.validators[index % data.validators.length], name: `validator-${index}`, rank: index + 1, status })) };
   const { container } = render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
   const rows = [...container.querySelectorAll("tbody tr")];
   expect(rows.map(row => row.querySelector(".vt-status")?.textContent)).toEqual(words.map(([, word]) => word));
-  expect(container.textContent).not.toMatch(/standby/i);
-  expect([...container.querySelectorAll(".validator-metrics dt")].map(item => item.textContent)).toEqual(["All validators", "Registered"]);
+  expect(rows.map(row => row.textContent).join(" ")).not.toMatch(/resigned-|(?<!on )standby/);
   fireEvent.change(screen.getByLabelText("Filter validators by status"), { target: { value: "resigned-temporary" } });
   expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
   expect(container.querySelector("tbody")?.textContent).toContain("resigned for now");

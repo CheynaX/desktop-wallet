@@ -360,14 +360,6 @@ test("a validator that resigned for good has nothing to resign or revoke", async
   expect(screen.queryByRole("button", { name: /Resign as a validator|Revoke the resignation/ })).toBeNull();
 });
 
-test("a permanently resigned validator can still declare a reward share", async () => {
-  screenFor({ identity: asValidator, props: { status: "resigned-permanent", account: accountOperations } });
-  await screen.findByText(/resigned for good/);
-  expect(screen.getByRole("button", { name: "Declare the reward share" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Change a validator key|Resign as a validator|Revoke the resignation/ })).toBeNull();
-  expect(screen.queryByText(/Nothing more can be done/)).toBeNull();
-});
-
 test("a tracked validator account shows no resign or revoke buttons", async () => {
   screenFor({ identity: asValidator, props: { status: "active", canSign: false } });
   await screen.findByText(/tracked only/);

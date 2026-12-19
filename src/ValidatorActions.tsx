@@ -103,26 +103,26 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
     }
     if (!props.canSign) return <p className="flow-note" role="status" data-refusal="watch-only"><ScanEye size={17} aria-hidden="true" />This wallet is tracked only: its key is not on this computer, so it cannot sign.</p>;
     const status = props.status;
-    const permanent = status === "resigned-permanent";
     return <>
-      {props.account && <>
-        {!permanent && (VALIDATOR_KEY_CHANGE_AVAILABLE
+      {props.account && status !== "resigned-permanent" && <>
+        {VALIDATOR_KEY_CHANGE_AVAILABLE
           ? <p className="flow-note">Change one of the validator's keys, or declare how much of its rewards the voters receive.</p>
-          : <><p className="flow-note" data-refusal="key-change-off"><Info size={17} aria-hidden="true" />{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>)}
+          : <><p className="flow-note" data-refusal="key-change-off"><Info size={17} aria-hidden="true" />{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>}
         <div className="flow-actions">
-          {!permanent && VALIDATOR_KEY_CHANGE_AVAILABLE && <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>}
+          {VALIDATOR_KEY_CHANGE_AVAILABLE && <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>}
           <button className="button button-secondary" onClick={() => setOwn("share")}>Declare the reward share</button>
         </div>
       </>}
       <p className="flow-note">After resignation, a seated validator keeps producing blocks until another validator takes its seat. You can review each action before signing.</p>
-      {!permanent && <div className="flow-actions">
-        {(status === "active" || status === undefined) &&
+      {status !== "resigned-permanent" && <div className="flow-actions">
+        {(status === "active" || status === "standby" || status === undefined) &&
           <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>}
         {/* A temporary resignation may be made permanent (a second resignation of the other kind is accepted by the network). */}
-        <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>
+        {(status === "active" || status === "standby" || status === "resigned-temporary" || status === undefined) &&
+          <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>}
         {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
       </div>}
-      {permanent && <p className="flow-note" role="status">This validator resigned for good.{props.account && " You can still declare its reward share."}</p>}
+      {status === "resigned-permanent" && <p className="flow-note" role="status">This validator resigned for good. Nothing more can be done with it.</p>}
     </>;
   };
   return <section className="panel validator-actions">

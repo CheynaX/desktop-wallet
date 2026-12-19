@@ -324,14 +324,6 @@ describe("resignation", () => {
     expect(session.view.error).not.toMatch(/transfer/);
   });
 
-  test("a revocation explains how to bring the forger online before another review", async () => {
-    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
-    await session.prepareResignation("revoke");
-    await session.confirm("revoke");
-    expect(session.view.error).toMatch(/Start the forger.*attest.*review the revocation again.*Nothing was sent/);
-    expect(session.view.stage).toBe("details");
-  });
-
   test("the node's refusals are worded", async () => {
     const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("revoke_too_early"); } } });
     await session.prepareResignation("revoke");

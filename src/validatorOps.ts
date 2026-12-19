@@ -212,9 +212,6 @@ const REFUSALS: Readonly<Record<string, string | ((what: ValidatorWhat) => strin
   already_permanently_resigned: "This validator has already resigned for good.",
   resignation_irrevocable: "A permanent resignation cannot be undone.",
   already_temporarily_resigned: "This validator has already resigned for now.",
-  validator_offline: what => what === "revocation"
-    ? "The relay has not seen this validator's forger online yet. Start the forger, let it connect and attest, then review the revocation again."
-    : "The relay has not seen this validator's forger online yet. Try again later.",
   revoke_too_early: "A resignation can be revoked only after the network's revoke delay (106 blocks). Try again later.",
   not_resigned: "This validator has not resigned, so there is nothing to revoke.",
   too_few_validators: "The network needs at least 53 active validators, so this validator cannot resign now.",
