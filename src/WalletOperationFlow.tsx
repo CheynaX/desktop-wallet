@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
+import { requireNoPending } from "./chainReads";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
@@ -177,6 +178,18 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     }
   }
 
+  async function checkHolder(reviewedNonce?: string) {
+    setCheckingNames(true);
+    const record = await operations.accountNonces();
+    if (signal.aborted) return;
+    operations.requireIdentity();
+    requireNoPending(record, "Give the permission");
+    if (reviewedNonce !== undefined && record.nonce.toString() !== reviewedNonce) {
+      throw new Error("The holder’s account changed. Review the permission again.");
+    }
+    setCheckingNames(false);
+  }
+
   async function prepare(fillMax = false) {
     if (starting.current || busy || (!ready && !fillMax)) return;
     if (fillMax && (!assetMax || form.kind !== "asset-transfer")) return;
@@ -210,6 +223,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setLegacyPasswordNeeded(false);
       }
       if (signal.aborted) return;
+      if (permission) {
+        await checkHolder();
+        if (signal.aborted) return;
+      }
       let draftForm = form;
       let requestEntries: readonly TransferEntry[] = [];
       if (recipientNames && !fillMax) {
@@ -248,6 +265,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     setMessage("");
     try {
       operations.requireIdentity();
+      if (view.review?.kind === "permission") {
+        await checkHolder(view.review.preview.holderNonce);
+        if (signal.aborted) return;
+      }
       if (!view.kept && recipientNames) {
         setCheckingNames(true);
         const unchanged = await recipientNames.verify(() => !signal.aborted);
@@ -262,6 +283,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       if (view.kept) void session.resend();
       else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
+      if (signal.aborted) return;
       askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
@@ -326,7 +348,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? "Checking registered names…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;

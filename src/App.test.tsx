@@ -19,7 +19,7 @@ import { anyOpen, lockAll, subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { holdKey, isHeld } from "./test/openKey";
 import type { NetworkSetting } from "./network";
-import { PqError } from "./pqKeys";
+import { PqError, toPqError } from "./pqKeys";
 import { parseUserProfile, type UserProfile, type WalletReference } from "./storage";
 import { formatAmount, loadWalletData } from "./walletData";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
@@ -853,7 +853,7 @@ test("registering a validator from the app shows the node's commands with the ch
   const [held] = recordedAddresses();
   const platform = validatorPlatform({ network: "testnet" });
   const session = (onSent: () => void) => new ValidatorSession({
-    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: () => 2, pin: validatorPin,
+    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: async () => 2, pin: validatorPin,
     balance: async () => 1_000n * 10n ** 18n, reader: null, onSent,
   });
   const operations = {
@@ -3327,6 +3327,19 @@ test.each([false, true])("a legacy v2 upgrade updates the chooser even if interr
   fireEvent.click(within(document.querySelector(".wallet-popover") as HTMLElement).getByRole("button", { name: /Switch profile/ }));
   await screen.findByText("Old Profile");
   expect(screen.queryByText("Upgrade needed")).toBeNull();
+});
+
+test("an auto-save refused after a disk change explains how to reopen the profile and leaves the saved preference alone", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  await unlockFromChooser();
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  testVault.mocks.save.mockRejectedValueOnce(toPqError({ code: "VaultChanged" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
+  await screen.findByText("Could not save local wallet data: The wallet data changed in another window. Lock and open this profile again.");
+  const attempted = testVault.lastSavedProfile()!;
+  expect(attempted.hideBalances).toBe(true);
+  expect(testVault.currentProfile(attempted.id)?.hideBalances).toBe(false);
 });
 
 test("manual Lock profile flushes pending queued vault saves before locking", async () => {
