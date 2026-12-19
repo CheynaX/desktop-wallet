@@ -81,6 +81,7 @@ import { AssetPage } from "./AssetPage";
 import { walletOperations } from "./walletOperations";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { WalletActionFlow } from "./WalletFlows";
+import { RecipientSession } from "./recipientNames";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import { LocalDataRecovery, OrphanKeystores } from "./LocalDataRecovery";
@@ -1261,7 +1262,7 @@ export default function App() {
 
   const notes = <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />;
 
-  return <div className="app-shell" data-theme={state.theme}>
+  return <RecipientSession network={net} profile={activeProfile.id}><div className="app-shell" data-theme={state.theme}>
     <WalletBackdrop backgroundId={backgroundPreview?.backgroundId ?? state.backgroundId} motion={backgroundPreview?.backgroundMotion ?? state.backgroundMotion} />
     {sidebar}
     {navHint && <span className="nav-hint" style={{ top: navHint.top, left: navHint.left }} aria-hidden="true">{navHint.label}</span>}
@@ -1435,7 +1436,7 @@ export default function App() {
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
-  </div>;
+  </div></RecipientSession>;
 }
 
 /** Password-gated confirmation for exporting an unencrypted JSON copy of the active profile's metadata. */

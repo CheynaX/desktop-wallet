@@ -7,6 +7,7 @@ import { useOnLock } from "./onLock";
 import type { FillMax } from "./MaxAmount";
 import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
+import type { TransferEntry } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
@@ -44,7 +45,7 @@ export type OperationScreenProps = {
  * page builds the request from what was typed (`make` throws the sentence that names the wrong field), and `key` is
  * the one text of everything typed, so that a preview is signed only for the form it was made from.
  */
-export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: () => DraftRequest };
+export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => DraftRequest };
 
 type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
@@ -208,7 +209,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       }
       if (signal.aborted) return;
       let draftForm = form;
-      if (form.kind === "asset-transfer" && recipientNames && !fillMax) {
+      let requestEntries: readonly TransferEntry[] = [];
+      if (recipientNames && !fillMax) {
         setCheckingNames(true);
         const entries = await recipientNames.prepare(() => !signal.aborted);
         if (signal.aborted) return;
@@ -217,7 +219,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
           return;
         }
         operations.requireIdentity();
-        draftForm = { ...form, entries };
+        if (form.kind === "asset-transfer") draftForm = { ...form, entries };
+        else requestEntries = entries;
         setCheckingNames(false);
       }
       if (draftForm.kind === "asset-transfer" && assetMax && (fillMax || assetMax.quote)) {
@@ -225,7 +228,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         const notice = await prepareAssetMax(draftForm, session, assetMax, fillMax, signal);
         if (!signal.aborted) setMessage(notice);
       } else {
-        await (draftForm.kind === "request" ? session.prepareRequest(draftForm.key, draftForm.make()) : session.prepareOperation(draftForm));
+        await (draftForm.kind === "request" ? session.prepareRequest(draftForm.key, draftForm.make(requestEntries)) : session.prepareOperation(draftForm));
       }
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
@@ -345,6 +348,15 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
   const ticker = nativeTicker(review.preview);
   const isNonRootAsset = Boolean(amount && !amount.native);
+  // Drafts can sort distributions. Bind each label to its verified full address, consuming repeated outputs in order.
+  const labels = new Map<string, string[]>();
+  for (const row of recipients ?? []) {
+    if (!row.address) continue;
+    const key = row.address.toLowerCase();
+    const names = labels.get(key) ?? [];
+    names.push(row.name);
+    labels.set(key, names);
+  }
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>
@@ -354,10 +366,8 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
         <div><dt>Transaction id</dt><dd><code>{transaction.preview.id}</code></dd></div>
         <div><dt>From</dt><dd><code>{safeText(transaction.preview.sender)}</code></dd></div>
       </>}
-      {rows.map((row, index) => {
-        // Asset transfers start with the asset id, then one row per preview output in order.
-        const recipient = recipients?.[index - 1];
-        const name = recipient?.address === row.value ? recipient.name : undefined;
+      {rows.map(row => {
+        const name = row.mono ? labels.get(row.value.toLowerCase())?.shift() : undefined;
         return <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono
           ? <RecipientAddress name={name} address={safeText(row.value)} /> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>;
       })}

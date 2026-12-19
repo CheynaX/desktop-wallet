@@ -822,6 +822,96 @@ test("when a node supports /asset/list holder and pending filters, MyAssets page
   expect(await screen.findByText("This wallet holds no discovered asset authorities.")).toBeTruthy();
 });
 
+test("asset distribution rechecks names, matches the sorted review and blocks a changed holder before signing", async () => {
+  const first = "sample-first", last = "sample-last";
+  const { props, command } = account({
+    kind: "asset-create",
+    operation: { name: "Gold", symbol: "GLD", decimals: 2, supply: "10000", metadata: null,
+      distribution: [{ address: first, amount: "300" }, { address: last, amount: "200" }], creatorRemainder: "9500" },
+  });
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (key, args) => {
+    const result = await original(key, args);
+    return key === "id_draft_asset_create" && result && typeof result === "object" ? { ...result, createdAsset: GOLD.id } : result;
+  });
+  const resolveName = vi.fn(async () => last);
+  Object.assign(props.operations, { resolveName, addressCheck: (value: string) => value.startsWith("sample-") ? null : "Invalid address." });
+  render(<CreateAsset {...props} />);
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Asset name", "Gold"); fill("Symbol", "GLD"); fill("Decimals", "2"); fill("Whole supply", "100");
+  const add = screen.getByRole("button", { name: "Add recipient" });
+  fireEvent.click(add); fireEvent.click(add); fireEvent.click(add);
+  fill("Recipient 2 address", "Orchard"); fill("Amount for recipient 2", "2");
+  fill("Recipient 3 address", first); fill("Amount for recipient 3", "3");
+  const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+  expect(review.disabled).toBe(true);
+  await screen.findByText(last);
+  fireEvent.click(review);
+  const facts = await screen.findByLabelText("What you sign");
+  expect(within(facts).getByText(last).closest("dd")?.textContent).toContain("orchard");
+  expect(within(facts).getByText(first).closest("dd")?.textContent).not.toContain("orchard");
+  const args = command.mock.calls.find(call => call[0] === "id_draft_asset_create")![1];
+  expect(JSON.parse(String(args["spec"])).distribution).toEqual([{ address: last, amount: "200" }, { address: first, amount: "300" }]);
+  expect(resolveName).toHaveBeenCalledTimes(2);
+  resolveName.mockResolvedValue("sample-moved");
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("The registered owner of orchard has changed.")).toBeTruthy();
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  expect((screen.getByRole("button", { name: "Sign and send" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test.each(["hash", "time", "authority"])("%s resolves a name again for review and requires acknowledgement if it moved", async mode => {
+  const first = "sample-first", holder = "sample-last", asset = "0".repeat(64);
+  const authority = mode === "authority";
+  const reader = authority ? {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async () => ({ asset: { currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, name: "Gold", supply: "1000",
+      authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } }, created: { creator: FUNDED_ADDRESS } } }),
+  } : lockReader([]);
+  const details = authority ? { kind: "authority-propose", operation: { asset: GOLD.id, role: 0, holder } }
+    : mode === "hash" ? { kind: "htlc-lock", operation: { asset, recipient: holder, amount: "1000000000000000000", hashLock: "b".repeat(64), expiryHeight: 941 } }
+    : { kind: "time-lock-transfer", operation: { asset, entries: [] } };
+  const { props, command } = account(details, { reader });
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (key, args) => {
+    if (key === "id_draft_time_lock_transfer") {
+      const entries = JSON.parse(String(args["entries"]));
+      return { draft: 9, escrowIds: ["dd".repeat(32)], preview: JSON.stringify({
+        id: "cc".repeat(32), kind: "time-lock-transfer", sender: FUNDED_ADDRESS, fee: "1000", feeFloor: "1000", nonce: "1",
+        memo: "", chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet", operation: { asset, entries },
+      }) };
+    }
+    return original(key, args);
+  });
+  const resolveName = vi.fn(async () => holder).mockResolvedValueOnce(first);
+  Object.assign(props.operations, { resolveName, addressCheck: (text: string) => text.startsWith("sample-") ? null : "Invalid address." });
+  render(authority ? <ManageAsset {...props} id={GOLD.id} /> : <LocksPage {...props} />);
+  const name = authority ? "Offer the authority to another account" : mode === "hash" ? "Lock with a hash" : "Lock until a time";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill(authority ? "New holder address" : "Recipient address", "Orchard");
+  if (!authority) fill("Amount in ROOT", "1");
+  if (mode === "hash") {
+    fireEvent.click(screen.getByRole("button", { name: "I have a hash" }));
+    fill("Hash lock", "b".repeat(64));
+    fill("Expiry block", "941");
+  } else if (mode === "time") {
+    fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+    fill("Opens at (UTC)", new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+  }
+  await screen.findByText(first);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const facts = await screen.findByLabelText("What you sign");
+  expect(within(facts).getByText(holder).closest("dd")?.textContent).toContain("orchard");
+  expect(resolveName).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("The registered owner of orchard has changed.")).toBeTruthy();
+  const sign = screen.getByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked the new address/ }));
+  expect(sign.disabled).toBe(false);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_sign")).toBe(false);
+});
+
 test("creating an asset offers direct Manage asset authority navigation on the sent receipt", async () => {
   const newAssetId = "a1".repeat(32);
   const { props, command } = account({

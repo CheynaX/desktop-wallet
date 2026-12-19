@@ -12,6 +12,8 @@ import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import type { ReviewRow } from "./shared/wallet-ops/pqOperations";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { guarded, type GuardedRequest } from "./requestGuards";
+import type { TransferEntry } from "./pqSend";
+import { RecipientHint, type RecipientNames } from "./recipientNames";
 import type { AccountOperations } from "./walletOperations";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import "./wallet-flows.css";
@@ -55,13 +57,17 @@ export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "
  * One flow for any transaction of the page's own. `form` is everything typed (it names the preview: a preview is signed
  * only for the form it was made from), and `make` builds the request from it, or throws the sentence that names the wrong field.
  */
-export function RequestFlow({ title, form, ready, make, sentSummary, sentAction, children, ...props }: DataProps & {
-  title: string; form: unknown; ready: boolean; make: () => GuardedRequest; sentSummary?: (total: string) => string;
+export function RequestFlow({ title, form, ready, make, recipients, sentSummary, sentAction, children, ...props }: DataProps & {
+  title: string; form: unknown; ready: boolean; make: (entries: readonly TransferEntry[]) => GuardedRequest; sentSummary?: (total: string) => string;
+  recipients?: RecipientNames;
   sentAction?: (sent: { readonly id: string; readonly after?: readonly ReviewRow[] }) => ReactNode; children: ReactNode;
 }) {
   const address = props.operations.wallet().address;
   const { data: balance } = useChain(props.operations, [props.height, props.revision], reader => reader.account(address).then(state => state.balance), "");
-  return <WalletOperationFlow {...props} title={title} form={{ kind: "request", key: JSON.stringify(form), make: () => guarded(make(), props.operations.read, address) }} ready={ready} balance={balance} sentSummary={sentSummary} sentAction={sentAction}>
+  const names = recipients?.named ? recipients : undefined;
+  return <WalletOperationFlow {...props} title={title} recipientNames={names}
+    form={{ kind: "request", key: JSON.stringify(form), make: entries => guarded(make(names ? entries : recipients?.payments ?? []), props.operations.read, address) }}
+    ready={ready && (!names || names.ready)} balance={balance} sentSummary={sentSummary} sentAction={sentAction}>
     {children}
   </WalletOperationFlow>;
 }
@@ -93,15 +99,28 @@ export function Note({ children }: { children: ReactNode }) {
   return <p className="flow-note">{children}</p>;
 }
 
-export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder, problem }: {
+export function RecipientField({ label, value, onChange, names, index = 0 }: {
+  label: string; value: string; onChange: (text: string) => void; names: RecipientNames; index?: number;
+}) {
+  const id = useId();
+  const row = names.rows[index];
+  const showHint = row.name || (row.address && row.problem);
+  return <>
+    <Field label={label} value={value} onChange={onChange} mono placeholder="Enter an address or registered name" describedBy={showHint ? id : undefined} />
+    {showHint && <RecipientHint id={id} row={row} number={names.rows.length > 1 ? index + 1 : undefined} retry={names.retry} />}
+  </>;
+}
+
+export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder, problem, describedBy }: {
   label: string; value: string; onChange: (text: string) => void; mono?: boolean; maxLength?: number; inputMode?: "numeric" | "decimal" | "text"; placeholder?: string;
   problem?: string | null;
+  describedBy?: string;
 }) {
   const problemId = useId();
   return <>
     <label className="field"><span>{label}</span>
       <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength} inputMode={inputMode} placeholder={placeholder}
-        aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : undefined}
+        aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : describedBy}
         onChange={event => onChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />
     </label>
     {problem && <p id={problemId} className="flow-error" role="alert">{problem}</p>}

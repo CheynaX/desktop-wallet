@@ -1306,8 +1306,8 @@ test("a partial lookup failure keeps comparisons for both the changed recipient 
   await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
   fireEvent.click(button("Review transaction"));
   await findReview();
-  expect(screen.getByRole("alert").textContent).toContain("everpine changed hands");
-  expect(screen.getByRole("alert").textContent).toContain("genesisbr changed hands");
+  expect(screen.getByRole("alert").textContent).toContain("The registered owner of everpine has changed.");
+  expect(screen.getByRole("alert").textContent).toContain("The registered owner of genesisbr has changed.");
   expect(button("Sign and send").disabled).toBe(true);
   expect([...drafts.values()][0].outputs.map(row => row.address)).toEqual([SECOND, FIRST]);
   expect(named("id_draft_sign")).toHaveLength(0);
