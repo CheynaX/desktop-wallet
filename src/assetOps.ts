@@ -35,10 +35,24 @@ const isId = (value: string) => /^[0-9a-f]{64}$/.test(value);
 const operationOf = (preview: TransactionPreview): Operation => (preview.operation !== null && typeof preview.operation === 'object' ? preview.operation as Operation : {});
 
 /** The base units of an asset amount the holder typed, never zero. */
-export function positiveUnits(text: string, asset: AssetRef, what = 'the amount'): string {
+export function positiveUnits(text: string, asset: Pick<AssetRef, 'decimals'>, what = 'the amount'): string {
   const units = assetUnits(text.trim(), asset.decimals);
   if (BigInt(units) === 0n) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} must be more than zero.`);
   return units;
+}
+
+/** Keep the visible form position even when earlier rows are empty. */
+export function recipientAmount(text: string, decimals: number, index: number) {
+  try {
+    return { units: positiveUnits(text, { decimals }), problem: null };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return { units: null, problem: `Recipient ${index + 1}: ${error.message}` };
+  }
+}
+
+export function assetDecimals(text: string): number {
+  return /^(0|[1-9][0-9]?)$/.test(text.trim()) && Number(text) <= 18 ? Number(text) : NaN;
 }
 
 /** Whether a read failed because the node says the lock does not exist (matched by shape: the shared reader and the app's own reader each have a `ChainError`). */
@@ -173,17 +187,20 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
   const symbol = form.symbol;
   const fieldProblem = assetNameProblem(name) ?? assetSymbolProblem(symbol);
   if (fieldProblem) throw new Error(fieldProblem);
-  if (!/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) || Number(form.decimals) > 18) throw new Error('Decimals is a whole number from 0 to 18.');
-  const decimals = Number(form.decimals);
+  const decimals = assetDecimals(form.decimals);
+  if (!Number.isInteger(decimals)) throw new Error('Decimals is a whole number from 0 to 18.');
   const asset: AssetRef = { id: '', symbol, decimals };
   const supply = positiveUnits(form.supply, asset, 'the supply');
   const problem = metadataProblem(form.metadataUri, form.metadataHash);
   if (problem) throw new Error(problem);
-  const distribution = form.distribution.filter(row => row.recipient.trim() !== '' || row.amount.trim() !== '').map((row, index) => {
+  const distribution = form.distribution.flatMap((row, index) => {
+    if (!row.recipient.trim() && !row.amount.trim()) return [];
     const address = row.recipient.trim();
     const why = addressCheck(address);
     if (why) throw new Error(`Recipient ${index + 1}: ${why}`);
-    return { address, amount: positiveUnits(row.amount, asset, `the amount of recipient ${index + 1}`) };
+    const parsed = recipientAmount(row.amount, decimals, index);
+    if (parsed.units === null) throw new Error(parsed.problem);
+    return [{ address, amount: parsed.units }];
   });
   if (distribution.length > DISTRIBUTION_MAX) throw new Error(`An asset can start with at most ${DISTRIBUTION_MAX} recipients.`);
   if (new Set(distribution.map(entry => lower(entry.address))).size !== distribution.length) throw new Error('Each recipient can appear once. Add their amounts together.');

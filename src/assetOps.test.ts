@@ -64,6 +64,19 @@ test("an exit needs a destination, never takes ROOT, and shows the destination a
 
 const assetFields = { name: "Silver", symbol: "SLV", decimals: "2", supply: "1", metadataUri: "", metadataHash: "", distribution: [] };
 
+test.each([
+  ["bad-address", "1", "That address is not valid."],
+  [FIRST, "1.234", "Enter an amount with up to 2 decimal places."],
+  [FIRST, "0", "The amount must be more than zero."],
+  [FIRST, "9".repeat(40), "The amount is too large."],
+])("distribution errors preserve the visible row after a blank entry (%#)", (recipient, amount, message) => {
+  const { platform, asked } = plugin({});
+  const distribution = [{ recipient: " ", amount: "" }, { recipient, amount }];
+  expect(() => assetCreateRequest(platform, { ...assetFields, distribution }, "", okAddress))
+    .toThrow("Recipient 2: " + message);
+  expect(asked).toHaveLength(0);
+});
+
 test.each(["", " ", "gold", "GO-LD", "G\u00d6LD", "A B", " GOLD", "GOLD ", "ABCDEFGHIJKLM"])("asset creation rejects symbol %j before drafting", symbol => {
   const { platform, asked } = plugin({});
   expect(() => assetCreateRequest(platform, { ...assetFields, symbol }, "", okAddress)).toThrow(/1 to 12.*A-Z.*0-9/);

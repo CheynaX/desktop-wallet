@@ -178,6 +178,34 @@ test("making an asset asks for a name, a symbol and a supply, and names the docu
   expect(review.disabled).toBe(true);
 });
 
+test("initial distribution keeps the visible row number and clears corrected field errors", () => {
+  const { props, command } = account({});
+  props.operations.addressCheck = text => text === "sample-two" ? null : "That address is not valid.";
+  render(<CreateAsset {...props} />);
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Asset name", "Gold");
+  fill("Symbol", "GLD");
+  fill("Whole supply", "100");
+  fill("Decimals", "2");
+  const add = screen.getByRole("button", { name: "Add recipient" });
+  fireEvent.click(add);
+  fireEvent.click(add);
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  fill("Recipient 2 address", "bad-address");
+  fill("Amount for recipient 2", "1");
+  expect(screen.getByRole("alert").textContent).toBe("Recipient 2: That address is not valid.");
+  expect(review.disabled).toBe(true);
+  fill("Recipient 2 address", "sample-two");
+  fill("Amount for recipient 2", "1.234");
+  expect(screen.getByRole("alert").textContent).toBe("Recipient 2: Enter an amount with up to 2 decimal places.");
+  expect(screen.getByLabelText("Amount for recipient 2").getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  expect(review.disabled).toBe(true);
+  fill("Decimals", "3");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(review.disabled).toBe(false);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_asset_create")).toBe(false);
+});
+
 test("creating an asset displays the 256-recipient capacity through 65 and 256 rows and stops at 256", () => {
   const { props } = account({});
   render(<CreateAsset {...props} />);

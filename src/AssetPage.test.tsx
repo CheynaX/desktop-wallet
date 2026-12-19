@@ -126,6 +126,28 @@ test("Max for an asset fills all units by id, quotes the ROOT fee separately and
   expect(await screen.findByText("12.06 GOLD sent. Network fee: 0.000000000000002 ROOT.")).toBeTruthy();
 });
 
+test("asset amount errors name the visible recipient, follow removal and clear after correction", async () => {
+  const { command } = await assetSend();
+  fireEvent.click(button("Add recipient"));
+  fireEvent.click(button("Add recipient"));
+  const row = screen.getByLabelText("Amount in GOLD for recipient 3");
+  fireEvent.change(row, { target: { value: "1.234" } });
+  const precision = "Enter an amount with up to 2 decimal places.";
+  expect(screen.getByText("Recipient 3: " + precision).id).toBe(row.getAttribute("aria-describedby"));
+  expect(row.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.click(button("Remove recipient 2"));
+  const moved = screen.getByLabelText("Amount in GOLD for recipient 2");
+  expect(screen.getByText("Recipient 2: " + precision)).toBeTruthy();
+  fireEvent.change(moved, { target: { value: "9".repeat(40) } });
+  expect(screen.getByText("Recipient 2: The amount is too large.")).toBeTruthy();
+  fireEvent.change(moved, { target: { value: "0" } });
+  expect(screen.getByText("Recipient 2: The amount must be more than zero.")).toBeTruthy();
+  fireEvent.change(moved, { target: { value: "1.23" } });
+  expect(screen.queryByText(/^Recipient 2:/)).toBeNull();
+  expect(moved.hasAttribute("aria-describedby")).toBe(false);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_asset_transfer")).toBe(false);
+});
+
 test("asset Max rejects a missing asset or ROOT at or below the fee and discards the draft", async () => {
   const { operations, command } = await assetSend();
   operations.balance.mockResolvedValueOnce(999n).mockResolvedValueOnce(1001n).mockResolvedValueOnce(1000n);

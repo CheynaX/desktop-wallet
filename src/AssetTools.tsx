@@ -6,7 +6,7 @@
 import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
 import { errorText } from "./network";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
+import { assetCreateRequest, assetDecimals, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, recipientAmount, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
 import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
@@ -57,7 +57,11 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
   const nameProblem = assetNameProblem(form.name);
   const symbolProblem = assetSymbolProblem(form.symbol);
   const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
-  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={!nameProblem && !symbolProblem && form.supply.trim() !== "" && !metaProblem}
+  const decimals = assetDecimals(form.decimals);
+  const amountProblems = rows.map((row, index) => row.amount.trim() && Number.isInteger(decimals)
+    ? recipientAmount(row.amount, decimals, index).problem : null);
+  const validRows = !names.rows.some(row => row.problem) && !amountProblems.some(Boolean);
+  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={!nameProblem && !symbolProblem && form.supply.trim() !== "" && !metaProblem && validRows}
     recipients={names} make={distribution => assetCreateRequest(props.operations.platform, { ...form, distribution }, memo, props.operations.addressCheck)}
     sentAction={onManageAsset ? sent => {
       const createdId = sent.after?.find(row => row.label === "New asset id")?.value;
@@ -72,13 +76,13 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
     <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
-    <RecipientImport rows={rows} limit={DISTRIBUTION_MAX} decimals={/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) ? Number(form.decimals) : NaN}
+    <RecipientImport rows={rows} limit={DISTRIBUTION_MAX} decimals={decimals}
       resolve={props.operations.resolveName} check={props.operations.addressCheck}
       onAdd={incoming => setRows(before => [...before.filter(filled), ...incoming])} />
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
       <RecipientField label={`Recipient ${index + 1} address`} names={names} index={index} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} />
-      <Field label={`Amount for recipient ${index + 1}`} value={row.amount} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
+      <Field label={`Amount for recipient ${index + 1}`} value={row.amount} problem={amountProblems[index]} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
     {rows.length < DISTRIBUTION_MAX
