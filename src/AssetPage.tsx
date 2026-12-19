@@ -14,6 +14,7 @@ import { RecipientHint, useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
 import { recipientAmount } from "./assetOps";
+import { checkAssetFee } from "./maxTransfer";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import type { HeldAsset } from "./requestKit";
@@ -159,6 +160,7 @@ function AssetTransfer(props: OperationScreenProps & { operations: AssetOperatio
   const amountId = useId();
   return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={{ ...form, entries: names.payments }}
     recipientNames={names.named ? names : undefined} ready={recipients.ready && names.ready && !amountProblems.some(Boolean) && !memoTooLong(form.memo)}
+    assetFeeCheck={fee => checkAssetFee(operations, fee)}
     assetMax={multiple ? undefined : { quote: max, operations, update, height, balance: assetBalance }}>
     {(onMax, busy) => <>
       {!privateMode && <p className="flow-note">{copy.assetBalance(max && max !== "refresh" ? form.entries[0].amount : exactAmount(assetBalance, asset.decimals), asset.symbol)}</p>}

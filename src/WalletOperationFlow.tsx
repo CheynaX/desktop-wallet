@@ -51,6 +51,7 @@ type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
   children: ReactNode | ((onMax: FillMax, busy: boolean) => ReactNode);
   assetMax?: AssetMax;
+  assetFeeCheck?: (fee: bigint) => Promise<void>;
   recipientNames?: RecipientNames;
   /** The wallet's balance of the network's coin in base units, when the page read it: the review then states the balance after the fee and the debit. */
   balance?: bigint | null;
@@ -121,7 +122,7 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, assetMax, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -227,8 +228,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setCheckingMax(true);
         const notice = await prepareAssetMax(draftForm, session, assetMax, fillMax, signal);
         if (!signal.aborted) setMessage(notice);
+      } else if (draftForm.kind === "request") {
+        await session.prepareRequest(draftForm.key, draftForm.make(requestEntries));
       } else {
-        await (draftForm.kind === "request" ? session.prepareRequest(draftForm.key, draftForm.make(requestEntries)) : session.prepareOperation(draftForm));
+        await session.prepareOperation(draftForm, draftForm.kind === "asset-transfer" ? assetFeeCheck : undefined);
       }
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
