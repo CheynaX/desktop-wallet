@@ -158,12 +158,21 @@ export function metadataUnchangedProblem(current: { readonly uri: string; readon
   return current.uri === uri.trim() && current.contentHash.toLowerCase() === hash.trim().toLowerCase() ? METADATA_UNCHANGED : null;
 }
 
+export function assetNameProblem(value: string): string | null {
+  const bytes = new TextEncoder().encode(value.trim()).length;
+  return bytes >= 1 && bytes <= 32 ? null : 'Enter a name of 1 to 32 UTF-8 bytes.';
+}
+
+export function assetSymbolProblem(value: string): string | null {
+  return /^[A-Z0-9]{1,12}$/.test(value) ? null : 'Use 1 to 12 uppercase letters (A-Z) or digits (0-9).';
+}
+
 /** A new native asset whose authority is this account; listed recipients receive their amounts at issuance and the creator receives the remainder plus any explicit self-allocation. */
 export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const name = form.name.trim();
-  const symbol = form.symbol.trim();
-  if (name === '' || new TextEncoder().encode(name).length > 32) throw new Error('Enter a name of 1 to 32 characters.');
-  if (symbol === '') throw new Error('Enter a symbol, such as GOLD.');
+  const symbol = form.symbol;
+  const fieldProblem = assetNameProblem(name) ?? assetSymbolProblem(symbol);
+  if (fieldProblem) throw new Error(fieldProblem);
   if (!/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) || Number(form.decimals) > 18) throw new Error('Decimals is a whole number from 0 to 18.');
   const decimals = Number(form.decimals);
   const asset: AssetRef = { id: '', symbol, decimals };

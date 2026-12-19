@@ -123,6 +123,45 @@ test("an exit needs its destination before it can be reviewed, and writes it as 
   expect(await screen.findByText("1 GOLD taken out of this network. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
 });
 
+test("asset creation explains invalid fields before review and clears each error on correction", () => {
+  const { props, command } = account({});
+  render(<CreateAsset {...props} />);
+  const name = screen.getByLabelText("Asset name") as HTMLInputElement;
+  const symbol = screen.getByLabelText("Symbol") as HTMLInputElement;
+  const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+  const type = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+  type(screen.getByLabelText("Whole supply"), "100");
+  expect(screen.queryByRole("alert")).toBeNull();
+  type(name, "\u00e9".repeat(16));
+  for (const value of ["gold", "GO-LD", "G\u00d6LD", "ABCDEFGHIJKLM"]) {
+    type(symbol, value);
+    expect(symbol.value).toBe(value);
+    expect(symbol.getAttribute("aria-invalid")).toBe("true");
+    expect(symbol.getAttribute("aria-describedby")).toBe(screen.getByText(/1 to 12.*A-Z.*0-9/).id);
+    expect(review.disabled).toBe(true);
+  }
+  type(name, "\u00e9".repeat(17));
+  expect(name.getAttribute("aria-describedby")).toBe(screen.getByText(/1 to 32 UTF-8 bytes/).id);
+  expect(screen.getAllByRole("alert")).toHaveLength(2);
+  type(symbol, "A0123456789Z");
+  expect(symbol.hasAttribute("aria-invalid")).toBe(false);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(review.disabled).toBe(true);
+  fireEvent.click(review);
+  expect(command).not.toHaveBeenCalledWith("id_draft_asset_create", expect.anything());
+  type(name, "\u00e9".repeat(16));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(name.hasAttribute("aria-describedby")).toBe(false);
+  expect(review.disabled).toBe(false);
+  type(name, "A".repeat(33));
+  expect(review.disabled).toBe(true);
+  type(name, "A".repeat(32));
+  type(symbol, "0");
+  expect(review.disabled).toBe(false);
+  type(symbol, "");
+  expect(review.disabled).toBe(true);
+});
+
 test("making an asset asks for a name, a symbol and a supply, and names the document problem", async () => {
   const { props } = account({});
   render(<CreateAsset {...props} />);

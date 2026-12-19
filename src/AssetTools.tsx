@@ -6,7 +6,7 @@
 import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
 import { errorText } from "./network";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
+import { assetCreateRequest, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
 import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -50,8 +50,10 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
   const [rows, setRows] = useState<{ recipient: string; amount: string }[]>([]);
   const [memo, setMemo] = useState("");
   const set = (change: Partial<typeof form>) => setForm(before => ({ ...before, ...change }));
+  const nameProblem = assetNameProblem(form.name);
+  const symbolProblem = assetSymbolProblem(form.symbol);
   const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
-  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={form.name.trim() !== "" && form.symbol.trim() !== "" && form.supply.trim() !== "" && !metaProblem}
+  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={!nameProblem && !symbolProblem && form.supply.trim() !== "" && !metaProblem}
     make={() => assetCreateRequest(props.operations.platform, { ...form, distribution: rows }, memo, props.operations.addressCheck)}
     sentAction={onManageAsset ? sent => {
       const createdId = sent.after?.find(row => row.label === "New asset id")?.value;
@@ -60,8 +62,8 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
         : null;
     } : undefined}>
     <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
-    <Field label="Asset name" value={form.name} onChange={name => set({ name })} maxLength={32} />
-    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} maxLength={12} />
+    <Field label="Asset name" value={form.name} onChange={name => set({ name })} problem={form.name ? nameProblem : null} />
+    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} problem={form.symbol ? symbolProblem : null} />
     <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>

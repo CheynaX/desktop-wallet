@@ -62,6 +62,28 @@ test("an exit needs a destination, never takes ROOT, and shows the destination a
   expect(JSON.stringify(shown.rows)).toContain("0xdead on elsewhere");
 });
 
+const assetFields = { name: "Silver", symbol: "SLV", decimals: "2", supply: "1", metadataUri: "", metadataHash: "", distribution: [] };
+
+test.each(["", " ", "gold", "GO-LD", "G\u00d6LD", "A B", " GOLD", "GOLD ", "ABCDEFGHIJKLM"])("asset creation rejects symbol %j before drafting", symbol => {
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { ...assetFields, symbol }, "", okAddress)).toThrow(/1 to 12.*A-Z.*0-9/);
+  expect(asked).toHaveLength(0);
+});
+
+test.each(["", "   ", "A".repeat(33), "\u00e9".repeat(17), "\u00e9".repeat(16) + "A"])("asset creation rejects an invalid UTF-8 byte count for %j", name => {
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { ...assetFields, name }, "", okAddress)).toThrow(/1 to 32 UTF-8 bytes/);
+  expect(asked).toHaveLength(0);
+});
+
+test.each([["A", "0"], ["A".repeat(32), "A0123456789Z"], ["\u00e9".repeat(16), "GOLD9"]])("asset creation preserves valid fields %s and %s", async (name, symbol) => {
+  const operation = { name, symbol, decimals: 2, supply: "100", metadata: null, distribution: [], creatorRemainder: "100" };
+  const { platform, asked } = plugin({ kind: "asset-create", operation }, { createdAsset: "cc".repeat(32) });
+  const shown = await review(assetCreateRequest(platform, { ...assetFields, name, symbol }, "", okAddress));
+  expect(JSON.parse(asked.find(call => call.name === "id_draft_asset_create")!.args["spec"] as string)).toMatchObject({ name, symbol });
+  expect(shown.title).toContain(symbol);
+});
+
 test("an asset is made from what was typed and refused when the preview differs", async () => {
   const form = { name: "Silver", symbol: "SLV", decimals: "2", supply: "1000", metadataUri: "https://example.org/s.json", metadataHash: "ab".repeat(32), distribution: [{ recipient: FIRST, amount: "250.5" }] };
   const operation = { name: "Silver", symbol: "SLV", decimals: 2, supply: "100000", metadata: { uri: form.metadataUri, contentHash: form.metadataHash }, distribution: [{ address: FIRST, amount: "25050" }], creatorRemainder: "74950" };

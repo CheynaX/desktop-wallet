@@ -3,7 +3,7 @@
 // reads these pages need from the confirmed node, and the form fields. Nothing here signs: a draft is built natively,
 // and the review states what it signs.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { errorText } from "./network";
 import { useFlowReturn } from "./HeaderNavigation";
 import { ROOT_REF, rootRef, shownAsset, type AssetRef } from "./assetOps";
@@ -93,12 +93,19 @@ export function Note({ children }: { children: ReactNode }) {
   return <p className="flow-note">{children}</p>;
 }
 
-export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder }: {
+export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder, problem }: {
   label: string; value: string; onChange: (text: string) => void; mono?: boolean; maxLength?: number; inputMode?: "numeric" | "decimal" | "text"; placeholder?: string;
+  problem?: string | null;
 }) {
-  return <label className="field"><span>{label}</span>
-    <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength} inputMode={inputMode} placeholder={placeholder} onChange={event => onChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />
-  </label>;
+  const problemId = useId();
+  return <>
+    <label className="field"><span>{label}</span>
+      <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength} inputMode={inputMode} placeholder={placeholder}
+        aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : undefined}
+        onChange={event => onChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+    </label>
+    {problem && <p id={problemId} className="flow-error" role="alert">{problem}</p>}
+  </>;
 }
 
 export function Memo({ memo, onChange }: { memo: string; onChange: (text: string) => void }) {
