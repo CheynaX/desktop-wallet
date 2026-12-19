@@ -10,11 +10,22 @@ const form = { name: "alder", heldName: null, passphrase: "correct horse battery
 function open(platformOptions: Parameters<typeof validatorPlatform>[0] = {}, deps: Partial<ValidatorDeps> = {}) {
   const made = validatorPlatform(platformOptions);
   const session = new ValidatorSession({
-    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
+    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: async () => 2, pin,
     balance: async () => 1_000n * ROOT, reader: null, ...deps,
   });
   return { ...made, session };
 }
+
+test("closing during account signer selection stops registration before opening a link", async () => {
+  let finish!: (key: number) => void;
+  const key = new Promise<number>(resolve => { finish = resolve; });
+  const { session, log } = open({}, { keyHandle: () => key });
+  const preparing = session.prepareRegistration(form);
+  await session.close();
+  finish(5);
+  await preparing;
+  expect(log).toEqual([]);
+});
 
 describe("registration", () => {
   test("the review names the keys and the money and writes nothing to disk", async () => {
@@ -277,7 +288,7 @@ describe("registration", () => {
   });
 
   test("a locked wallet cannot prepare", async () => {
-    const { session, log } = open({}, { keyHandle: () => undefined });
+    const { session, log } = open({}, { keyHandle: async () => undefined });
     await session.prepareRegistration(form);
     expect(session.view.error).toMatch(/locked/);
     expect(log).not.toContain("id_validator_keys_new");
