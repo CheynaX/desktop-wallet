@@ -211,6 +211,7 @@ function TimeLockFlow(props: DataProps) {
     {(error || releaseError) && <Loading error={error || releaseError} />}
     <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
+    {release && <Note>{release.minEntryWholeUnits === null ? copy.lockMinimumNone : copy.lockMinimum(release.minEntryWholeUnits.toString(), safe(asset.symbol))}</Note>}
     <div className="flow-actions lock-source" role="group" aria-label="Time input zone">
       <button type="button" className="button button-secondary" aria-pressed={zone === "local"} onClick={() => switchZone("local")}>Local time</button>
       <button type="button" className="button button-secondary" aria-pressed={zone === "utc"} onClick={() => switchZone("utc")}>UTC</button>

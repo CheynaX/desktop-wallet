@@ -318,6 +318,19 @@ test("the release facts come from the network configuration and default to off",
   await expect(readRelease(reader({ "/network/configuration": { seedbed: {} } }))).rejects.toThrow();
 });
 
+test("the name fees are the network's minimum fee times the bytes it adds for the name, and unknown when it states none", async () => {
+  const configuration = (milestone: Record<string, unknown>) => reader({ "/network/configuration": { seedbed: {}, epoch_unix: 1, milestone } });
+  const listed = await readRelease(configuration({ "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { nameRegister: 4_000_000, nameClaim: 2_000_000 } }));
+  expect(listed.nameRegisterSurcharge).toBe(125_000_000_000_000_000_000n);
+  expect(listed.nameClaimSurcharge).toBe(62_500_000_000_000_000_000n);
+  // A schedule that lists no such name adds nothing; no schedule at all is not a fee of zero.
+  const unlisted = await readRelease(configuration({ "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { nameClaim: 4_000_000 } }));
+  expect(unlisted).toMatchObject({ nameRegisterSurcharge: 0n, nameClaimSurcharge: 125_000_000_000_000_000_000n });
+  for (const milestone of [{}, { "dynamicFees.addonBytes": { nameRegister: 4_000_000 } }, { "dynamicFees.minFee": "31250000000000" }, { "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": [] }]) {
+    expect(await readRelease(configuration(milestone))).toMatchObject({ nameRegisterSurcharge: null, nameClaimSurcharge: null });
+  }
+});
+
 test("the account record names how the account signs and refuses another address", async () => {
   const details = { address: OWN, nonce: "4", mempool_nonce: "4", block_identifier: { index: 20, hash: "cc".repeat(32) }, authentication: { state: "key_and_second", key_id: "ab".repeat(32), second_key_id: "8e".repeat(32) } };
   const record = await readAccountRecord(reader({ "/account/details": details }), OWN);

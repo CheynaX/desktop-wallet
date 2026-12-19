@@ -41,6 +41,10 @@ export type AssetRelease = {
   /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
   readonly minLockBlocks: number | null;
   readonly burnMinimum: bigint | null;
+  /** What registering a name adds to the network fee, in base units (the minimum fee times the bytes the network adds), or null when the network states no fee schedule. */
+  readonly nameRegisterSurcharge: bigint | null;
+  /** The same for claiming a name. */
+  readonly nameClaimSurcharge: bigint | null;
   /** The slots of one round (the active validators), or null when the network states none: a time lock opens only after the end of the current round. */
   readonly roundSlots: number | null;
 };
@@ -54,12 +58,22 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
   const optionalUnits = (value: unknown) => (typeof value === 'string' && /^[0-9]{1,40}$/.test(value) ? BigInt(value) : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null);
   const blockTime = typeof milestone['blockTime'] === 'number' && milestone['blockTime'] >= 1 ? milestone['blockTime'] : 8;
   const minLock = optionalUnits(milestone['htlc.minLockBlocks']);
+  // The surcharge is what the network adds for the kind of transaction: its minimum fee times the bytes it counts for it.
+  // A schedule that lists no such bytes adds nothing; no schedule at all is unknown, never zero.
+  const minFee = optionalUnits(milestone['dynamicFees.minFee']);
+  const addon = milestone['dynamicFees.addonBytes'];
+  const surcharge = (key: string): bigint | null => {
+    if (minFee === null || !isRecord(addon)) return null;
+    const bytes = addon[key] === undefined ? 0n : optionalUnits(addon[key]);
+    return bytes === null ? null : minFee * bytes;
+  };
   return {
     assets: flag('assets'), timeLocks: flag('time_locks'), htlc: flag('htlc'), swaps: flag('swaps'),
     epochUnix: count(answer['epoch_unix'], 'epoch_unix'), blockTime,
     minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
+    nameRegisterSurcharge: surcharge('nameRegister'), nameClaimSurcharge: surcharge('nameClaim'),
     roundSlots: typeof milestone['activeValidators'] === 'number' && Number.isSafeInteger(milestone['activeValidators']) && milestone['activeValidators'] >= 1 ? milestone['activeValidators'] : null,
   };
 }
