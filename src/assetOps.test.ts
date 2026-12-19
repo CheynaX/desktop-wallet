@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { PqError } from "./shared/wallet-ops/errors";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
   CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
@@ -227,6 +228,53 @@ test("the four authority steps are four different transactions", async () => {
     expect(shown.title).toContain("GLD");
   }
   expect(() => authorityRequest(plugin({}).platform, "propose", GLD, "nonsense", "", okAddress)).toThrow();
+});
+
+function refusingLock(details: Record<string, unknown>) {
+  const commands: string[] = [];
+  const error = new PqError("BuildRefused", "The transfer could not be put together.", details);
+  const platform: WalletPlatform = {
+    lockSettled: async () => undefined,
+    command: async name => { commands.push(name); throw error; },
+  };
+  return { platform, commands, error };
+}
+
+test.each([
+  [GLD, "0.5", "50", "100", "1 GLD"],
+  [{ ...ROOT_REF, symbol: "tROOT" }, "0.5", "500000000000000000", "1000000000000000000", "1 tROOT"],
+  [{ ...GLD, decimals: 0 }, "1", "1", "2", "2 GLD"],
+] as const)("time lock refusal identifies the affected recipient and asset (%#)", async (asset, amount, units, minimum, expected) => {
+  const { platform, commands } = refusingLock({ problem: "time-lock-entry-below-minimum", amount: units, minimum });
+  const entries = ["3", amount, amount].map(value => ({ recipient: FIRST, amount: value, unlockSlot: 99 }));
+  await expect(review(timeLockTransferRequest(platform, asset, entries, "", undefined, okAddress)))
+    .rejects.toThrow("Recipient 2: Enter at least " + expected + ".");
+  expect(commands).toEqual(["id_check_time_lock_minimum"]);
+});
+
+test("hash lock refusal uses the fresh minimum from the plugin before drafting", async () => {
+  const { platform, commands } = refusingLock({ problem: "htlc-expiry-too-soon", expiry: 941, earliest: "948" });
+  const observed: bigint[] = [];
+  const request = htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 941, "", okAddress, block => observed.push(block));
+  await expect(review(request)).rejects.toThrow("Enter block 948 or later.");
+  expect(observed).toEqual([948n]);
+  expect(commands).toEqual(["id_check_htlc_expiry"]);
+});
+
+test.each([
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "unknown" },
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "940" },
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "4294967296" },
+  { problem: "other" },
+])("hash lock refusal preserves unverified errors (%#)", async details => {
+  const { platform, error } = refusingLock(details);
+  await expect(review(htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 940, "", okAddress))).rejects.toBe(error);
+});
+
+test("time lock refusal never guesses a recipient from inconsistent details", async () => {
+  const { platform, error } = refusingLock({ problem: "time-lock-entry-below-minimum", amount: "1", minimum: "100" });
+  const entries = [{ recipient: FIRST, amount: "0.5", unlockSlot: 99 }];
+  await expect(review(timeLockTransferRequest(platform, GLD, entries, "", undefined, okAddress))).rejects.toBe(error);
 });
 
 test("time locks count their slots from the epoch and refuse a past or empty entry", async () => {

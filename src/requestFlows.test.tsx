@@ -274,6 +274,20 @@ test.each([
   expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("");
 });
 
+test("hash lock expiry hint includes the next block and tracks changes to the tip", async () => {
+  const reader = lockReader([], {}, 40, { blockTime: 8, "htlc.minLockBlocks": 900 });
+  const { props } = account({}, { reader });
+  vi.spyOn(props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+  const view = render(<LocksPage {...props} height={40n} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock with a hash", description: /secret/ }));
+  await screen.findByText(/Earliest expiry: block 941\./);
+  view.rerender(<LocksPage {...props} height={41n} />);
+  expect(screen.getByText(/Earliest expiry: block 942\./)).toBeTruthy();
+  view.rerender(<LocksPage {...props} height={undefined} />);
+  expect(screen.queryByText(/Earliest expiry:/)).toBeNull();
+  expect(screen.getByText(/Choose a block well in the future/)).toBeTruthy();
+});
+
 test("the smallest time lock amount follows the chosen asset", async () => {
   const reader = lockReader([], {}, 40, { blockTime: 8, "timeLocks.minEntryWholeUnits": 3 });
   const made = account({}, { reader });

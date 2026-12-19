@@ -5,6 +5,8 @@
 // stay on the desktop wallet.
 
 import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
+import { safe } from './shared/wallet-ops/copy';
+import { PqError } from './shared/wallet-ops/errors';
 import { assetUnits, exactAmount } from './shared/wallet-ops/pqOperations';
 import type { OperationReview, ReviewRow } from './shared/wallet-ops/pqOperations';
 import { readDraft } from './shared/wallet-ops/pqSend';
@@ -367,7 +369,20 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
       after: ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true, note: 'The recipient claims with this id.' })),
     };
   }, async (link, key) => {
-    await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
+    try {
+      await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
+    } catch (error) {
+      if (!(error instanceof PqError) || error.code !== 'BuildRefused' || error.details['problem'] !== 'time-lock-entry-below-minimum') throw error;
+      const { amount, minimum } = error.details;
+      if (typeof minimum !== 'string' || !/^[1-9][0-9]{0,38}$/.test(minimum)) throw error;
+      const limit = BigInt(minimum);
+      if (limit >= 1n << 128n) throw error;
+      // The plugin checks entries in order. Only name a row when the refused amount agrees.
+      const index = wire.findIndex(entry => BigInt(entry.amount) < limit);
+      if (index < 0 || wire[index]!.amount !== amount) throw error;
+      const message = `Recipient ${index + 1}: Enter at least ${exactAmount(limit, asset.decimals)} ${safe(asset.symbol)}.`;
+      throw new PqError(error.code, message, error.details);
+    }
   }, { spends: [{ asset, amount: sum }] });
 }
 
@@ -391,7 +406,8 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
 
 // ---- hash locks ------------------------------------------------------------------------------------------
 
-export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
+export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string,
+  addressCheck: (text: string) => string | null, onEarliest?: (block: bigint) => void): GuardedRequest {
   const to = recipient.trim();
   const problem = addressCheck(to);
   if (problem) throw new Error(problem);
@@ -413,7 +429,17 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
       after: [{ label: 'Lock id', value: id, mono: true, note: 'The recipient claims with this id and the secret.' }],
     };
   }, async (link, key) => {
-    await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
+    try {
+      await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
+    } catch (error) {
+      if (!(error instanceof PqError) || error.code !== 'BuildRefused' || error.details['problem'] !== 'htlc-expiry-too-soon') throw error;
+      const { expiry, earliest } = error.details;
+      if (expiry !== expiryHeight || typeof earliest !== 'string' || !/^[1-9][0-9]{0,9}$/.test(earliest)) throw error;
+      const block = Number(earliest);
+      if (block <= expiryHeight || block > 0xffff_ffff) throw error;
+      onEarliest?.(BigInt(block));
+      throw new PqError(error.code, `Enter block ${block.toLocaleString('en')} or later.`, error.details);
+    }
   }, { spends: [{ asset, amount: BigInt(amount) }] });
 }
 
