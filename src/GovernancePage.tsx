@@ -8,10 +8,12 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
   const { net, data, selected, onVote } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const registered = data.validators.filter(validator => validator.status === "active").length;
+  const standby = data.validators.filter(validator => validator.status === "standby").length;
   return <div className="vt-page">
     <dl className="validator-metrics">
       <div><dt>All validators</dt><dd>{data.validators.length}</dd></div>
       <div><dt>Registered</dt><dd>{registered}</dd></div>
+      <div><dt>On standby</dt><dd>{standby}</dd></div>
     </dl>
     <ValidatorTable key={props.selectedWalletId} net={net} directory={data.validators} current={view?.info.vote}
       hideBalances={props.hideBalances}

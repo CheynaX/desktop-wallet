@@ -1,7 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
-import { requireNoPending } from "./chainReads";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
@@ -139,12 +138,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
   const busy = view.busy || opening || checkingVote || checkingMax || checkingNames;
   const flagged = !!voteTable?.flagged.length;
-  const transaction = view.review?.kind === "transaction" ? view.review : null;
-  const confirmation = transaction?.details.lookAlike !== undefined ? LOOK_ALIKE_CONFIRM
-    : transaction?.preview.kind === "second-key-register" || transaction?.preview.kind === "key-rotate"
-      ? "I understand that the signing wallet’s address can never send on its own." : null;
-  const [confirmedId, setConfirmedId] = useState<string | null>(null);
-  const needsConfirmation = !!confirmation && !view.kept && confirmedId !== transaction?.preview.id;
+  // An asset on this review reads like the network's coin: the holder ticks that the asset ids were compared before signing.
+  const lookAlike = view.review?.kind === "transaction" ? view.review.details.lookAlike : undefined;
+  const [lookAlikeSeenFor, setLookAlikeSeenFor] = useState<string | null>(null);
+  const reviewId = view.review?.kind === "transaction" ? view.review.preview.id : null;
+  const lookAlikeOpen = lookAlike !== undefined && !view.kept && lookAlikeSeenFor !== reviewId;
   // Keep quotes and unchecked balance changes on Details, away from the signing controls.
   const stage = checkingMax ? 0 : steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
@@ -156,7 +154,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   } else if (view.stage === "details") {
     sentAmount.current = undefined;
   }
-  const returnToDetails = () => { setConfirmedId(null); setMessage(""); void session.editDetails(); };
+  const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
   // Refresh in an isolated session so its temporary draft cannot replace
   // the active review, even if the network replies after the form changes.
@@ -174,18 +172,6 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     } finally {
       await temporary.close();
     }
-  }
-
-  async function checkHolder(reviewedNonce?: string) {
-    setCheckingNames(true);
-    const record = await operations.accountNonces();
-    if (signal.aborted) return;
-    operations.requireIdentity();
-    requireNoPending(record, "Give the permission");
-    if (reviewedNonce !== undefined && record.nonce.toString() !== reviewedNonce) {
-      throw new Error("The holder’s account changed. Review the permission again.");
-    }
-    setCheckingNames(false);
   }
 
   async function prepare(fillMax = false) {
@@ -221,10 +207,6 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setLegacyPasswordNeeded(false);
       }
       if (signal.aborted) return;
-      if (permission) {
-        await checkHolder();
-        if (signal.aborted) return;
-      }
       let draftForm = form;
       if (form.kind === "asset-transfer" && recipientNames && !fillMax) {
         setCheckingNames(true);
@@ -254,15 +236,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   }
 
   async function confirm() {
-    if (starting.current || busy || flagged || needsConfirmation || (!view.kept && recipientNames?.blocked)) return;
+    if (starting.current || busy || flagged || lookAlikeOpen || (!view.kept && recipientNames?.blocked)) return;
     starting.current = true;
     setMessage("");
     try {
       operations.requireIdentity();
-      if (view.review?.kind === "permission") {
-        await checkHolder(view.review.preview.holderNonce);
-        if (signal.aborted) return;
-      }
       if (!view.kept && recipientNames) {
         setCheckingNames(true);
         const unchanged = await recipientNames.verify(() => !signal.aborted);
@@ -277,7 +255,6 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       if (view.kept) void session.resend();
       else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
-      if (signal.aborted) return;
       askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
@@ -316,10 +293,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
             }} />
         : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
-      {transaction && confirmation && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!needsConfirmation} onChange={event => setConfirmedId(event.target.checked ? transaction.preview.id : null)} /><span>{confirmation}</span></label>}
+      {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || needsConfirmation || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || lookAlikeOpen || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} ${doneWord(sentAmount.current.label)}. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
@@ -342,7 +319,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? "Checking registered names…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;

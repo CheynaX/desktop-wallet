@@ -70,7 +70,7 @@ export type ValidatorDeps = {
   readonly platform: WalletPlatform;
   readonly profileId: string;
   readonly wallet: { readonly address: string };
-  readonly keyHandle: () => Promise<number | undefined>;
+  readonly keyHandle: () => number | undefined;
   readonly pin: TrustedChain | null;
   /** The account's ROOT balance, read fresh from the node. */
   readonly balance: () => Promise<bigint>;
@@ -154,8 +154,7 @@ export class ValidatorSession {
   async #context() {
     const { pin } = this.#deps;
     if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
-    const key = await this.#deps.keyHandle();
-    if (this.#closed) throw new Error("closed");
+    const key = this.#deps.keyHandle();
     if (key === undefined) throw new PqError("KeyReleased", "The wallet is locked. Enter its password again.");
     if (!this.#link) {
       const opened = await openLink(this.#deps.platform, this.#deps.profileId);

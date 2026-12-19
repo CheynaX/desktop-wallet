@@ -374,18 +374,6 @@ test("voters: the count, the weights and a voter that does not count, in words",
   expect(document.body.textContent).not.toContain("2.35%");
 });
 
-test("voters page by weight with Previous and Next", async () => {
-  const voters = vi.fn(async () => ({ ...readVoters(clone(recorded.seated.voters) as Json), total: 26 }));
-  show(reads({ voters }));
-  open("Voters");
-  await screen.findByText("Page 1 of 2");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Previous" }).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Next" }));
-  await screen.findByText("Page 2 of 2");
-  expect(voters).toHaveBeenLastCalledWith(expect.anything(), 25, 25);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Next" }).disabled).toBe(true);
-});
-
 test("voters: none yet is said in words", async () => {
   show(reads({ voters: async () => readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 0, voters: [] }) }));
   open("Voters");

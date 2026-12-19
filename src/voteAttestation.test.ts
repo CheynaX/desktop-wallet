@@ -22,7 +22,7 @@ test("a named refusal or a selected address picks that validator, even if the di
 });
 
 test("a code-only refusal considers only signed entries, never guesses between candidates and ignores untrusted text", () => {
-  const missing = [...roster, { name: "cedar", address: "third" }].map(item => ({ ...item, voteWarning: "no-attestation" as const }));
+  const missing = [...roster, { name: "cedar", address: "third" }].map(item => ({ ...item, noAttestation: true }));
   expect(refusedVote(undefined, ["birch", "alder"], missing).flagged).toEqual(["birch", "alder"]);
   expect(refusedVote(undefined, ["birch"], roster).flagged).toEqual(["birch"]);
   expect(refusedVote(undefined, names, [roster[0], missing[1], missing[2]]).flagged).toEqual(["birch"]);
@@ -56,7 +56,7 @@ test("only active seats and entrants need a recent attestation, including after 
   const reader = new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post);
   const validators = await readVotingValidators(reader);
   expect(validators.map(item => item.name)).toEqual(["alder", "birch", "cedar", "elm", "ash", "fir"]);
-  expect(validators.filter(item => item.voteWarning).map(item => item.name)).toEqual(["alder", "elm", "ash"]);
+  expect(validators.filter(item => item.noAttestation).map(item => item.name)).toEqual(["alder", "elm", "ash"]);
   expect(calls.filter(call => call.route === "/validator/list")[1].body).toMatchObject({ status: ["active"], offset: 3 });
   expect(calls.filter(call => call.route === "/finality/validator")).toHaveLength(4);
 });
@@ -69,7 +69,7 @@ test.each([{ enforced: false }, new Error("Unavailable")])("ranking is the fallb
     "/finality/validator": seat,
   });
   const validators = await readVotingValidators(new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post));
-  expect(validators.map(item => item.voteWarning)).toEqual(["no-attestation", undefined]);
+  expect(validators.map(item => item.noAttestation)).toEqual([true, false]);
 });
 
 const attested = (name: string) => ({ name, address: name, status: "active", ranking: { round: 12, seated: false }, attestation: { round: 12, software_version: "1.0" } });
@@ -80,16 +80,6 @@ const stopped = async (post: ReturnType<typeof replay>["post"]) => {
   expect(error).toBeInstanceOf(ChainError);
   expect(errorText(error, "Could not read the voting rules and validators.")).toContain("validator list does not end");
 };
-
-test("a relay vote verdict takes precedence over the displayed attestation without a seat lookup", async () => {
-  const { post, calls } = replay({ "/validator/list": { validators: [
-    { ...attested("alder"), ranking: { round: 12, seated: true }, attestation: null, vote_offline: false },
-    { ...attested("birch"), vote_offline: true },
-  ] } });
-  const validators = await readVotingValidators(readerFor(post));
-  expect(calls.map(call => call.route)).not.toContain("/finality/validator");
-  expect(validators.map(item => item.voteWarning)).toEqual([undefined, "offline"]);
-});
 
 test("a relay that keeps pointing on from an empty page is refused after one repeat, not read forever", async () => {
   const { post, calls } = replay({ "/validator/list": ({ body }: Call) => ({ validators: [], next_offset: (body.offset as number) + 1 }) });
