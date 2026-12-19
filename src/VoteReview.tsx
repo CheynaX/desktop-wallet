@@ -26,14 +26,20 @@ type VoteReviewProps = Pick<VoteContext, "validators" | "replacesVote" | "flagge
   refusal?: string;
 };
 
-export function VoteAlert({ flagged, remove, refusal }: Pick<VoteReviewProps, "flagged" | "remove" | "refusal">) {
+export function VoteAlert({ validators, flagged, remove, refusal }: Pick<VoteReviewProps, "validators" | "flagged" | "remove" | "refusal">) {
   const alert = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (refusal) alert.current?.scrollIntoView?.({ block: "nearest" });
   }, [refusal]);
   if (!flagged.length) return null;
+  const offline = new Set(validators.filter(item => item.voteWarning === "offline").map(item => item.name));
+  const refused = flagged.filter(name => offline.has(name));
+  const missing = flagged.filter(name => !offline.has(name));
   return <div className="vote-alert" role="alert" ref={alert}>
-    <span>{refusal || <>No recent attestation for <strong>{flagged.map(safeText).join(", ")}</strong>. The network may refuse this vote.</>}</span>
+    <span>{refusal || <>
+      {!!refused.length && <>The relay reports <strong>{refused.map(safeText).join(", ")}</strong> as offline and will refuse this vote. </>}
+      {!!missing.length && <>No recent attestation for <strong>{missing.map(safeText).join(", ")}</strong>. The network may refuse this vote.</>}
+    </>}</span>
     <button type="button" className="button button-secondary" onClick={remove}>Remove flagged validators</button>
   </div>;
 }
@@ -76,7 +82,7 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
     </div>
 
     {refreshFailed && !refusal && <p role="status">Could not refresh validator attestations. The last available list is shown.</p>}
-    <VoteAlert flagged={flagged} remove={remove} refusal={refusal} />
+    <VoteAlert validators={validators} flagged={flagged} remove={remove} refusal={refusal} />
     <div id={listId} hidden={!expanded} className="vote-breakdown" role="region" aria-label="Validator shares and addresses"
       tabIndex={0} onMouseLeave={() => setHighlight(null)}>
       {expanded && <ul>{slices.map(slice => {
@@ -84,7 +90,7 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
         return <li key={slice.validator} className={highlight === slice.validator ? "highlighted" : ""}
           onMouseEnter={() => setHighlight(slice.validator)}>
           <ValidatorBadge address={address ?? slice.validator} />
-          <strong>{slice.name}{flagged.includes(slice.validator) && <span className="vote-unconfirmed"> · No attestation</span>}</strong>
+          <strong>{slice.name}{flagged.includes(slice.validator) && <span className="vote-unconfirmed"> · {validators.find(item => item.name === slice.validator)?.voteWarning === "offline" ? "Offline" : "No attestation"}</span>}</strong>
           <code>{address ? safeText(address) : "Address unavailable"}</code>
           <span>{slice.percent}</span>
           <small>{slice.basisPoints} basis points</small>

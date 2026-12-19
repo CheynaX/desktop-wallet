@@ -124,7 +124,7 @@ export interface TxRecord {
 }
 
 /** A validator's standing. */
-export type ValidatorStatus = "active" | "standby" | "resigned-temporary" | "resigned-permanent";
+export type ValidatorStatus = "active" | "resigned-temporary" | "resigned-permanent";
 
 /** A registered validator. */
 export interface ValidatorInfo {

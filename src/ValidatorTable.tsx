@@ -12,6 +12,10 @@ import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { formatAmount, safeText, STATUS_WORDS, uptime } from "./walletData";
 import "./validator-table.css";
 
+const voteWarnings = {
+  offline: { label: "Offline", detail: "The relay reports this validator as offline and will refuse votes for it." },
+  "no-attestation": { label: "No attestation", detail: "No recent attestation. The network may refuse a vote for this validator." },
+};
 type Candidate = VoteCandidate;
 type Row = Candidate & { info?: ValidatorInfo };
 type SortKey = "rank" | "name" | "status" | "weight" | "blocks" | "production" | "voters" | "relative";
@@ -115,7 +119,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
     return (candidates ?? directory).map((candidate: Candidate) => {
       const { name, address } = candidate;
       const info = lookup.get(name);
-      return { name, address, noAttestation: candidate.noAttestation, info: info?.address === address ? info : undefined };
+      return { name, address, voteWarning: candidate.voteWarning, info: info?.address === address ? info : undefined };
     });
   }, [directory, candidates]);
   const selected = useMemo(() => new Set(choice?.names), [choice?.names]);
@@ -202,10 +206,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       <div className="vt-tools" ref={toolbar}>
         <div className="vt-tabs">
           {tab("All validators", "all", rows.length)}
-          {choice ? tab("Selected", "all", selected.size, true) : <>
-            {tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
-            {tab("Standby", "standby", rows.filter(row => row.info?.status === "standby").length)}
-          </>}
+          {choice ? tab("Selected", "all", selected.size, true)
+            : tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
         </div>
         <div className="vt-search-tools">
           <label className="vt-search"><Search size={16} aria-hidden="true" />
@@ -241,7 +243,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         const boundary = !!seats && info?.rank === seats;
         return <tr key={address + name} className={picked ? "vt-picked" : undefined}
           data-seat-line={boundary && sort.key === "rank" ? sort.descending ? "above" : "below" : undefined}>
-          {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${row.noAttestation ? " · No recent attestation" : ""}`} type="checkbox"
+          {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${row.voteWarning ? " · " + voteWarnings[row.voteWarning].label : ""}`} type="checkbox"
             checked={picked} disabled={full && !picked} onChange={() => toggle([row], picked)} /></td>}
           <td className="vt-rank">{info?.rank ?? "—"}{boundary &&
             <small title="Rank at the network’s seat limit. Actual seats can differ.">Seat line</small>}</td>
@@ -251,8 +253,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
             <span><strong>{safeText(name)}</strong><code>{safeText(shortAddress(address))}</code></span>
             <ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
           </button></th>
-          <td className="vt-status">{row.noAttestation
-            ? <span className="vote-unconfirmed" title="No recent attestation. The network may refuse a vote for this validator.">No attestation</span>
+          <td className="vt-status">{row.voteWarning
+            ? <span className="vote-unconfirmed" title={voteWarnings[row.voteWarning].detail}>{voteWarnings[row.voteWarning].label}</span>
             : <span data-status={info?.status}>{info ? STATUS_WORDS[info.status] : "—"}</span>}</td>
           <td className="vt-weight" title={displayWeight(info)}>{hideBalances ? "••••" : info && net
             ? Amount.format(info.voteWeight, net.token.decimals, { grouping: true, maxFraction: 2 }) : "—"}</td>
@@ -287,7 +289,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         }}><Copy size={17} /></button>
       </div>
       {copyMessage && <p role="status">{copyMessage}</p>}
-      {active.noAttestation && <p className="vote-unconfirmed">No recent attestation. The network may refuse a vote for this validator.</p>}
+      {active.voteWarning && <p className="vote-unconfirmed">{voteWarnings[active.voteWarning].detail}</p>}
       <dl>{active.info && <>
         <div><dt>Status</dt><dd>{STATUS_WORDS[active.info.status]}</dd></div>
         <div><dt>Rank</dt><dd>{active.info.rank ?? "No rank"}</dd></div>
