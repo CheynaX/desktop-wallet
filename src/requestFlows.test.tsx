@@ -160,8 +160,8 @@ const wireLock = (over: Record<string, unknown>) => ({
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,
 });
 
-function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}, statusHeight = 40) {
-  const relay = { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
+function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}, statusHeight = 40, milestone: Record<string, unknown> = { blockTime: 8 }) {
+  const relay = { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone };
   return {
     networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     status: async () => ({ height: statusHeight, hash: "b".repeat(64), timestampMs: 1_700_000_000_000, synced: true, chainId: 27668, genesisHash: "a".repeat(64), finalizedHeight: statusHeight }),
@@ -191,6 +191,31 @@ test("an empty wallet shows one lock inbox with both ways to start a payment", a
   expect(screen.getByRole("button", { name: "Lock until a time", description: /can’t take it back/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Lock with a hash", description: /secret/ }));
   expect(await screen.findByLabelText("Expiry block")).toBeTruthy();
+});
+
+test.each([
+  [{ blockTime: 8, "timeLocks.minEntryWholeUnits": 1 }, "Each amount must be at least 1 ROOT."],
+  [{ blockTime: 8, "timeLocks.minEntryWholeUnits": "25" }, "Each amount must be at least 25 ROOT."],
+  [{ blockTime: 8 }, "This network states no smallest amount."],
+])("the time lock form states the smallest amount before anything is filled in (%j)", async (milestone, sentence) => {
+  const reader = lockReader([], {}, 40, milestone);
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+  render(<LocksPage {...made.props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  expect(await screen.findByText(sentence)).toBeTruthy();
+  expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("");
+});
+
+test("the smallest time lock amount follows the chosen asset", async () => {
+  const reader = lockReader([], {}, 40, { blockTime: 8, "timeLocks.minEntryWholeUnits": 3 });
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+  render(<LocksPage {...made.props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  expect(await screen.findByText("Each amount must be at least 3 ROOT.")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: GOLD.id } });
+  expect(await screen.findByText("Each amount must be at least 3 GOLD.")).toBeTruthy();
 });
 
 test("time-lock scheduling rejects skipped local hours, offers both UTC offsets for repeated hours, and supports explicit UTC mode", async () => {

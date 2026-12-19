@@ -21,7 +21,7 @@ import "./wallet-operations.css";
 export type DataProps = Omit<OperationScreenProps, "operations"> & { operations: AccountOperations; height?: bigint; revision?: number };
 
 /** Runs a read on the confirmed node when the page shows and when the chain moves; answers its data or the sentence of its failure. */
-export function useChain<T>(operations: AccountOperations, deps: readonly unknown[], load: (reader: HeartwoodReader) => Promise<T>, failure: string) {
+export function useChain<T>(operations: Pick<AccountOperations, "read">, deps: readonly unknown[], load: (reader: HeartwoodReader) => Promise<T>, failure: string) {
   const [state, setState] = useState<{ data: T | null; error: string }>({ data: null, error: "" });
   useEffect(() => {
     let active = true;
@@ -37,7 +37,7 @@ export function useChain<T>(operations: AccountOperations, deps: readonly unknow
 }
 
 /** The asset release's facts of the network (the clock the time locks count by, the minimums, what is switched on). */
-export function useRelease(operations: AccountOperations): { release: AssetRelease | null; error: string } {
+export function useRelease(operations: Pick<AccountOperations, "read">): { release: AssetRelease | null; error: string } {
   const { data, error } = useChain(operations, [], readRelease, "The network settings could not be read.");
   return { release: data, error };
 }
