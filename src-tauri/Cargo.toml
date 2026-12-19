@@ -34,6 +34,7 @@ tokio = { version = "=1.53.3", default-features = false, features = ["time"] }
 # The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in
 # native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,
 # see its SOURCE file), so this repository builds on its own.
+iceroot-sdk-bindings = { path = "../vendor/iceroot-sdk/crates/iceroot-sdk-bindings" }
 tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
 
 # The native confirmation shown before a saved network pin is changed (src/lib.rs, the pin check). Rust-side
