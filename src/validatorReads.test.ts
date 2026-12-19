@@ -99,6 +99,68 @@ test("missed slots, rounds and voters are read by shape", () => {
   expect(rejects(() => readVoters(notCounted))?.code).toBe("bad-answer");
 });
 
+const sharingDay = 86_400_000;
+const firstStart = Date.UTC(2026, 11, 4, 18);
+function sampleDeclaration(height: number, startDay: number, days: number, payout: string) {
+  return {
+    block_identifier: { index: height, hash: "1".repeat(64) },
+    share_basis_points: 1500, interval_days: days, payout_address: payout,
+    effective_from_ms: firstStart + startDay * sharingDay,
+  };
+}
+type SampleTerm = ReturnType<typeof sampleDeclaration>;
+function sampleTerms(terms: SampleTerm[], current: SampleTerm | null, elapsed: number, extra: Json = {}) {
+  return readTerms({
+    block_identifier: { index: 900 }, timestamp: firstStart + elapsed,
+    terms, in_force: current, total_count: terms.length, ...extra,
+  }).running;
+}
+
+test("sharing moves to daily terms at the exact end of the running week", () => {
+  const week = sampleDeclaration(10, 0, 7, "Weekly sample");
+  const daily = sampleDeclaration(20, 3, 1, "Daily sample");
+  const history = [week, daily];
+  expect(sampleTerms(history, null, -1)).toBeNull();
+  expect(sampleTerms(history, week, 0)).toMatchObject({ startMs: firstStart, terms: { declaredAt: 10 } });
+  for (const elapsed of [3 * sharingDay, 7 * sharingDay - 1]) {
+    expect(sampleTerms(history, daily, elapsed)).toMatchObject({
+      startMs: firstStart, endMs: firstStart + 7 * sharingDay, terms: { declaredAt: 10, payoutAddress: "Weekly sample" },
+    });
+  }
+  expect(sampleTerms(history, daily, 7 * sharingDay)).toMatchObject({
+    startMs: firstStart + 7 * sharingDay, endMs: firstStart + 8 * sharingDay, terms: { declaredAt: 20 },
+  });
+  expect(sampleTerms(history, daily, 301 * sharingDay + 1)).toMatchObject({ startMs: firstStart + 301 * sharingDay });
+});
+
+test("sharing uses the last applicable change when several take effect inside one week", () => {
+  const week = sampleDeclaration(10, 0, 7, "First");
+  const early = sampleDeclaration(20, 2, 1, "Second");
+  const later = sampleDeclaration(30, 4, 1, "Third");
+  const nextWeek = sampleDeclaration(40, 14, 7, "Fourth");
+  const history = [week, early, later, nextWeek];
+  expect(sampleTerms(history, later, 6 * sharingDay)).toMatchObject({ terms: { declaredAt: 10 } });
+  expect(sampleTerms(history, later, 7 * sharingDay)).toMatchObject({ terms: { declaredAt: 30 } });
+  expect(sampleTerms(history, nextWeek, 18 * sharingDay)).toMatchObject({
+    startMs: firstStart + 14 * sharingDay, endMs: firstStart + 21 * sharingDay, terms: { declaredAt: 40 },
+  });
+});
+
+test("sharing ignores superseded terms and refuses to guess from partial or inconsistent history", () => {
+  const replaced = sampleDeclaration(10, 7, 7, "Replaced");
+  const daily = sampleDeclaration(20, 5, 1, "Daily sample");
+  const history = [replaced, daily];
+  const now = 8 * sharingDay;
+  expect(sampleTerms(history, daily, now)).toMatchObject({ terms: { declaredAt: 20 } });
+  expect(sampleTerms(history, daily, now, { total_count: 3 })).toBe("unknown");
+  expect(sampleTerms(history, daily, now, { next_offset: 2 })).toBe("unknown");
+  expect(sampleTerms(history, { ...daily, payout_address: "Different" }, now)).toBe("unknown");
+  expect(sampleTerms(history, null, now)).toBe("unknown");
+  expect(sampleTerms([daily, replaced], daily, now)).toBe("unknown");
+  expect(sampleTerms([{ ...daily, interval_days: 0 }], daily, now)).toBe("unknown");
+  expect(sampleTerms([], null, now)).toBeNull();
+});
+
 test("sharing terms: a declared term that is not in force yet, and one that is", () => {
   const pending = readTerms(clone(recorded.standby.terms) as Json);
   expect(pending.inForce).toBeNull();

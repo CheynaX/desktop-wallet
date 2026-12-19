@@ -448,6 +448,25 @@ test("sharing: a declaration that never takes force is marked, not shown with an
   expect(table.textContent).not.toContain("2026-12-18");
 });
 
+test("sharing: running interval retains the weekly payout after a daily declaration takes effect", async () => {
+  const week = declaration(30, 2000, 7, "Weekly sample", Date.UTC(2026, 11, 4, 18));
+  const daily = declaration(40, 1500, 1, "Daily sample", Date.UTC(2026, 11, 7, 18));
+  show(reads({ terms: async () => termsAnswer(daily, [week, daily]) }));
+  open("Sharing");
+  const running = within(await screen.findByRole("region", { name: "Running interval" }));
+  expect(running.getByText("Weekly sample")).toBeTruthy();
+  expect(running.getByText("20%")).toBeTruthy();
+  expect(running.getByText("Weekly")).toBeTruthy();
+  expect(running.getByText(/2026-12-04 18:00:00 UTC/)).toBeTruthy();
+  expect(running.getByText(/2026-12-11 18:00:00 UTC/)).toBeTruthy();
+  const current = within(screen.getByRole("region", { name: "Current declaration" }));
+  expect(current.getByText("Daily sample")).toBeTruthy();
+  expect(current.getByText("15% shared with voters")).toBeTruthy();
+  expect(current.getByText("Daily")).toBeTruthy();
+  expect(await screen.findByText(/Nothing measured yet/)).toBeTruthy();
+  expect(screen.queryByRole("table", { name: "Sharing intervals, newest first" })).toBeNull();
+});
+
 test("sharing: each interval shows its own share, length and payout address, and a settling one paid from another address says so", async () => {
   const weekly = { bp: 2000, days: 7, payout: P1 };
   const dailyTerms = { bp: 1500, days: 1, payout: P2 };

@@ -325,13 +325,46 @@ function readTermsEntry(value: unknown, what: string): Terms {
     declaredAt: blockId(item["block_identifier"], "block_identifier").height, effectiveFromMs: count(item["effective_from_ms"], "effective_from_ms"),
   };
 }
-/** `/validator/terms` of the indexer: the terms in force and the timeline, oldest first. */
-export function readTerms(answer: Json): { readonly inForce: Terms | null; readonly timeline: readonly Terms[]; readonly stamp: Stamp } {
-  return {
-    inForce: answer["in_force"] == null ? null : readTermsEntry(answer["in_force"], "in_force"),
-    timeline: list(answer["terms"], "terms").map(entry => readTermsEntry(entry, "terms[]")),
-    stamp: stampOf(answer),
-  };
+type RunningInterval = { readonly startMs: number; readonly endMs: number; readonly terms: Terms };
+
+/** Replay the indexer's interval cursor at the terms snapshot (indexer.md 6.1–6.2).
+ * Skip whole periods between changes. A declaration inside a period waits for its end. */
+function runningInterval(timeline: readonly Terms[], current: Terms | null, stamp: Stamp): RunningInterval | "unknown" | null {
+  const day = 86_400_000;
+  if (timeline.some((entry, i) => (entry.intervalDays !== 1 && entry.intervalDays !== 7) || entry.shareBasisPoints > 10_000 ||
+    entry.declaredAt > stamp.height || (i > 0 && entry.declaredAt < timeline[i - 1]!.declaredAt))) return "unknown";
+  const replaced = replacedBy(timeline);
+  const active = timeline.filter((entry, i) => replaced[i] === null && entry.effectiveFromMs <= stamp.timeMs);
+  const latest = active.at(-1);
+  if (!latest) return current ? "unknown" : null;
+  if (!current || current.declaredAt !== latest.declaredAt || current.effectiveFromMs !== latest.effectiveFromMs ||
+      current.intervalDays !== latest.intervalDays || current.shareBasisPoints !== latest.shareBasisPoints ||
+      current.payoutAddress !== latest.payoutAddress) return "unknown";
+
+  let terms = active[0]!;
+  let startMs = terms.effectiveFromMs;
+  for (const next of active.slice(1)) {
+    const length = terms.intervalDays * day;
+    const periods = Math.max(0, Math.ceil((next.effectiveFromMs - startMs) / length));
+    const boundary = startMs + periods * length;
+    if (boundary > stamp.timeMs) break;
+    startMs = boundary;
+    terms = next;
+  }
+  const length = terms.intervalDays * day;
+  startMs += Math.floor((stamp.timeMs - startMs) / length) * length;
+  const endMs = startMs + length;
+  return Number.isFinite(new Date(endMs).getTime()) ? { startMs, endMs, terms } : "unknown";
+}
+
+/** The measurement endpoint only reports ended periods. Never infer the open one from a partial history. */
+export function readTerms(answer: Json) {
+  const inForce = answer["in_force"] == null ? null : readTermsEntry(answer["in_force"], "in_force");
+  const timeline = list(answer["terms"], "terms").map(entry => readTermsEntry(entry, "terms[]"));
+  const stamp = stampOf(answer);
+  const complete = answer["total_count"] === timeline.length && answer["next_offset"] == null;
+  const running: RunningInterval | "unknown" | null = complete ? runningInterval(timeline, inForce, stamp) : "unknown";
+  return { inForce, timeline, stamp, running } as const;
 }
 
 /**
@@ -401,7 +434,7 @@ export interface ValidatorReads {
   missedSlots(address: string, offset: number, limit: number): Promise<{ readonly slots: readonly MissedSlot[]; readonly total: number; readonly stamp: Stamp }>;
   rounds(address: string, offset: number, limit: number): Promise<{ readonly rounds: readonly RoundEntry[]; readonly total: number; readonly stamp: Stamp }>;
   voters(address: string, offset: number, limit: number): Promise<{ readonly voters: readonly Voter[]; readonly total: number; readonly stamp: Stamp }>;
-  terms(address: string): Promise<{ readonly inForce: Terms | null; readonly timeline: readonly Terms[]; readonly stamp: Stamp }>;
+  terms(address: string): Promise<ReturnType<typeof readTerms>>;
   sharing(address: string, offset: number, limit: number): Promise<{ readonly intervals: readonly SharingInterval[]; readonly summary: SharingSummary; readonly total: number; readonly stamp: Stamp }>;
 }
 

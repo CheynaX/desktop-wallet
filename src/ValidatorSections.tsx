@@ -200,6 +200,7 @@ export function SharingSection(props: SectionProps & { onProfile: () => void }) 
   const heading = useHeadingFocus(page);
   const sharing = useRead(() => reads.sharing(address, (page - 1) * SHARING_PAGE, SHARING_PAGE), `${address}:${page}`, page === 1 ? props.refresh : 0, "The sharing measurement could not be read");
   const declared = terms.state.status === "ready" ? terms.state.data : null;
+  const running = declared?.running;
   const measured = sharing.state.status === "ready" ? sharing.state.data : null;
   const replaced = declared ? replacedBy(declared.timeline) : [];
   const elsewhere = declared?.inForce && measured ? measured.intervals.some(interval => interval.state === "settling" && interval.payoutAddress !== declared.inForce!.payoutAddress) : false;
@@ -207,13 +208,27 @@ export function SharingSection(props: SectionProps & { onProfile: () => void }) 
     <h3 tabIndex={-1} ref={heading}>Sharing</h3>
     <ReadStatus state={terms.state} retry={terms.retry} reading="Reading the terms…" busyNow={busy} />
     {declared && declared.timeline.length === 0 && <p className="flow-note">No sharing terms declared. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile to declare the reward share</button></p>}
-    {declared && declared.inForce && <dl className="flow-facts">
-      <div><dt>Shared with voters</dt><dd>{basisPointsText(declared.inForce.shareBasisPoints)} shared with voters</dd></div>
-      <div><dt>Payout interval</dt><dd>{intervalWord(declared.inForce.intervalDays)}</dd></div>
-      <div><dt>Payout address</dt><dd><code>{safeText(declared.inForce.payoutAddress)}</code></dd></div>
-      <div><dt>Declared at height</dt><dd>{declared.inForce.declaredAt}</dd></div>
-      <div><dt>In force from</dt><dd>{formatCalendarTime(declared.inForce.effectiveFromMs, calendar)}</dd></div>
-    </dl>}
+    {(running || declared?.inForce) && <div className="validator-terms">
+      {running && <section aria-label="Running interval">
+        <h4>Running interval</h4>
+        {running === "unknown" ? <p className="flow-note">The running interval could not be verified.</p> : <dl className="flow-facts">
+          <div><dt>Shared with voters</dt><dd>{basisPointsText(running.terms.shareBasisPoints)}</dd></div>
+          <div><dt>Payout interval</dt><dd>{intervalWord(running.terms.intervalDays)}</dd></div>
+          <div><dt>Payout address</dt><dd><code>{safeText(running.terms.payoutAddress)}</code></dd></div>
+          <div><dt>Period</dt><dd>{formatCalendarTime(running.startMs, calendar)} to {formatCalendarTime(running.endMs, calendar)}</dd></div>
+        </dl>}
+      </section>}
+      {declared && declared.inForce && <section aria-label="Current declaration">
+        <h4>Current declaration</h4>
+        <dl className="flow-facts">
+          <div><dt>Shared with voters</dt><dd>{basisPointsText(declared.inForce.shareBasisPoints)} shared with voters</dd></div>
+          <div><dt>Payout interval</dt><dd>{intervalWord(declared.inForce.intervalDays)}</dd></div>
+          <div><dt>Payout address</dt><dd><code>{safeText(declared.inForce.payoutAddress)}</code></dd></div>
+          <div><dt>In force from</dt><dd>{formatCalendarTime(declared.inForce.effectiveFromMs, calendar)}</dd></div>
+          <div><dt>Declared at height</dt><dd>{declared.inForce.declaredAt}</dd></div>
+        </dl>
+      </section>}
+    </div>}
     {declared && declared.timeline.length > 0 && !declared.inForce && <p className="flow-note">The declared terms are not in force yet.</p>}
     {declared && (declared.timeline.length > 1 || (declared.timeline.length === 1 && !declared.inForce)) && <table className="validator-table">
       <caption>Declared terms, oldest first</caption>
