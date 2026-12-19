@@ -5,7 +5,9 @@ import { VotePage, voteGuidance, voteMinimum } from "./VotePage";
 import { toPqError } from "./pqKeys";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { addressFor } from "./test/addresses";
-import { RECORDED } from "./test/heartwoodReplay";
+import { readVotingValidators } from "./validatorReads";
+import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import { RECORDED, replay, RELAY_BASE } from "./test/heartwoodReplay";
 import { recordedNetwork } from "./test/replay";
 import { loadWalletData } from "./walletData";
 import { testOperationScreen, transactionId } from "./test/operationScreen";
@@ -22,7 +24,7 @@ const options = {
 test("removing flagged picks across a filter keeps the others and respects the network minimum", async () => {
   const { props, command } = testOperationScreen({});
   props.operations.votingOptions.mockResolvedValue({
-    ...options, validators: [{ ...options.validators[0], noAttestation: true }, options.validators[1]],
+    ...options, validators: [{ ...options.validators[0], voteWarning: "no-attestation" as const }, options.validators[1]],
   });
   render(<VotePage {...props} canSign />);
   fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "balsam" } });
@@ -34,10 +36,36 @@ test("removing flagged picks across a filter keeps the others and respects the n
   expect(command).not.toHaveBeenCalled();
 });
 
+test.each([false, true])("review follows the relay vote_offline verdict %s for a seated validator", async offline => {
+  const { props } = testOperationScreen({ kind: "vote", operation: { entries } });
+  const { post } = replay({
+    "/validator/list": { validators: options.validators.map((item, i) => ({
+      ...item, status: "active", ranking: { round: 12, seated: true },
+      attestation: i || offline ? { round: 12 } : null, vote_offline: i === 0 && offline,
+    })) },
+    "/finality/validator": { enforced: true, seated: true, eligible: true },
+  });
+  const reader = new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post);
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators: await readVotingValidators(reader) });
+  props.operations.votingValidators.mockImplementation(() => readVotingValidators(reader));
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  expect(!!screen.queryByText("Offline")).toBe(offline);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(sign.disabled).toBe(offline);
+  if (offline) {
+    expect(screen.getByRole("alert").textContent).toContain("The relay reports alder as offline");
+    fireEvent.click(screen.getByRole("button", { name: "View all 2 validators" }));
+    expect(screen.getByText(/· Offline/)).toBeTruthy();
+  } else expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("review refreshes warnings without changing the draft and drops the draft on removal", async () => {
   const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
   props.operations.votingOptions.mockResolvedValue(options);
-  props.operations.votingValidators.mockResolvedValue([{ ...options.validators[0], noAttestation: true }]);
+  props.operations.votingValidators.mockResolvedValue([{ ...options.validators[0], voteWarning: "no-attestation" as const }]);
   render(<VotePage {...props} canSign />);
   fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
