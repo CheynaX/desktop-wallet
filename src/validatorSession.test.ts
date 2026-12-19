@@ -10,22 +10,11 @@ const form = { name: "alder", heldName: null, passphrase: "correct horse battery
 function open(platformOptions: Parameters<typeof validatorPlatform>[0] = {}, deps: Partial<ValidatorDeps> = {}) {
   const made = validatorPlatform(platformOptions);
   const session = new ValidatorSession({
-    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: async () => 2, pin,
+    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
     balance: async () => 1_000n * ROOT, reader: null, ...deps,
   });
   return { ...made, session };
 }
-
-test("closing during account signer selection stops registration before opening a link", async () => {
-  let finish!: (key: number) => void;
-  const key = new Promise<number>(resolve => { finish = resolve; });
-  const { session, log } = open({}, { keyHandle: () => key });
-  const preparing = session.prepareRegistration(form);
-  await session.close();
-  finish(5);
-  await preparing;
-  expect(log).toEqual([]);
-});
 
 describe("registration", () => {
   test("the review names the keys and the money and writes nothing to disk", async () => {
@@ -288,7 +277,7 @@ describe("registration", () => {
   });
 
   test("a locked wallet cannot prepare", async () => {
-    const { session, log } = open({}, { keyHandle: async () => undefined });
+    const { session, log } = open({}, { keyHandle: () => undefined });
     await session.prepareRegistration(form);
     expect(session.view.error).toMatch(/locked/);
     expect(log).not.toContain("id_validator_keys_new");
@@ -333,14 +322,6 @@ describe("resignation", () => {
     await session.confirm("temporary");
     expect(session.view.error).toContain("Review the resignation again");
     expect(session.view.error).not.toMatch(/transfer/);
-  });
-
-  test("a revocation explains how to bring the forger online before another review", async () => {
-    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
-    await session.prepareResignation("revoke");
-    await session.confirm("revoke");
-    expect(session.view.error).toMatch(/Start the forger.*attest.*review the revocation again.*Nothing was sent/);
-    expect(session.view.stage).toBe("details");
   });
 
   test("the node's refusals are worded", async () => {

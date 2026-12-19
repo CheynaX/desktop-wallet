@@ -113,6 +113,7 @@
 .vt-status span[data-status]::before { content: ""; width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: currentColor; }
 .vt-status [data-status="active"] { color: var(--green, var(--accent)); text-transform: capitalize; }
 .vt-status [data-status^="resigned"] { color: var(--muted); }
+.vt-status [data-status="standby"] { color: var(--accent); }
 .vt-card .vt-weight, .vt-card .vt-blocks, .vt-card td.vt-production, .vt-card th.vt-production { text-align: right; }
 .vt-card .vt-weight { width: 17%; }
 .vt-card tbody .vt-weight { color: var(--text); }

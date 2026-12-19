@@ -1,6 +1,6 @@
 import { currentKey, dropSigner, makeSigner, type SignerOutcome } from "./accountSigner";
 import type { Network } from "./chainTypes";
-import { readAccountRecord, type AccountRecord } from "./chainReads";
+import type { AccountRecord } from "./chainReads";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { lockCount } from "./keys";
 import { identityChecked } from "./lifecycle";
@@ -109,10 +109,6 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
     burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
     identity: () => read(current => current.accountIdentity(wallet.address)),
-    accountNonces: () => read(async current => {
-      const { nonce, mempoolNonce } = await readAccountRecord(current, wallet.address);
-      return { nonce, mempoolNonce };
-    }),
     resolveName: (name: string) => read(async () => {
       if (!connected) throw new Error("Confirm the network before looking up names.");
       const holder = await connected.reader.resolveName(name, connected.config.hrp);
@@ -133,7 +129,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       platform: walletPlatform,
       profileId,
       wallet,
-      keyHandle: signingKey,
+      keyHandle: () => identityChecked(net) && wallet.kind === "phrase" ? pqKeyFor(wallet.id)?.handle : undefined,
       pin,
       balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
       // `lookup` asks the indexer for the sent transaction by its id: one request, whatever else the account has (block rewards,
@@ -166,7 +162,7 @@ type Operations = ReturnType<typeof walletOperations>;
 type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "votingValidators" | "assetBalances" | "session";
 
 /** What the operation screens of a transfer, a burn, a name and a vote use. */
-export type WalletOperations = Pick<Operations, Basic | "accountNonces">;
+export type WalletOperations = Pick<Operations, Basic>;
 /** What the validator page needs besides: `ValidatorWalletOperations`. */
 export type ValidatorWalletOperations = Pick<Operations, Basic | "balance" | "validatorSession" | "pin">;
 /** Everything of a wallet on the connected network, for the screens of the asset group, the locks, the swaps and the keys. */

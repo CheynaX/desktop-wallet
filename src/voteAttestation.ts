@@ -42,6 +42,6 @@ export function refusedVote(validator: unknown, names: readonly string[], candid
       addressProblemFor(validator, validator.startsWith("tice") ? "tice" : "ice") === null) {
     return { flagged: [], message: offlineVoteMessage([validator]) };
   }
-  const flagged = names.filter(name => selected.some(item => item.name === name && item.voteWarning));
+  const flagged = names.filter(name => selected.some(item => item.name === name && item.noAttestation));
   return { flagged, message: offlineVoteMessage(flagged) };
 }

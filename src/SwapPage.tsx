@@ -12,7 +12,7 @@ import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
-import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
+import { readAccountRecord, readAssetInfo } from "./chainReads";
 import { pqErrorText } from "./pqKeys";
 import { refuseOfferShort } from "./requestGuards";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
@@ -158,7 +158,8 @@ function MakeOffer(props: DataProps) {
       // An offer of more than the account holds is refused here, before anything is drafted.
       await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));
-      requireNoPending(record, "Make the offer");
+      // The offer names the account's confirmed nonce; a transaction waiting in the pool would move it on and leave the offer unusable.
+      if (record.mempoolNonce !== record.nonce) throw new Error("You have a transaction waiting to confirm. Make the offer once it is in a block.");
       const freshHeight = BigInt(record.height) > liveHeight ? BigInt(record.height) : liveHeight;
       const freshExpiryProblem = offerExpiryProblem(expiry, freshHeight);
       if (freshExpiryProblem) throw new Error(freshExpiryProblem);

@@ -1734,11 +1734,9 @@ dependencies = [
 name = "iceroot-wallet"
 version = "0.2.10"
 dependencies = [
- "dirs",
  "gio",
  "heartwood-crypto",
  "heartwood-primitives",
- "iceroot-sdk-bindings",
  "opener",
  "reqwest 0.12.28",
  "rfd",

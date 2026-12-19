@@ -175,7 +175,7 @@ export async function readVotingIdentity(reader: HeartwoodReader, address: strin
   return { vote, canVote: accountAllowsVoting(details, address) };
 }
 
-export type VoteCandidate = { name: string; address: string; voteWarning?: "offline" | "no-attestation" };
+export type VoteCandidate = { name: string; address: string; noAttestation?: boolean };
 
 /** The page size of the voting list read: the relay's largest. */
 const VOTING_PAGE = 100;
@@ -193,8 +193,8 @@ function endlessList(why: string, details: Json = {}): never {
  * `MAX_VOTING` validators are each refused, so a relay cannot keep the read going (at most 21 pages are asked for). The
  * first entry of each name is kept.
  *
- * Use the relay's vote verdict when available. Only older responses need the displayed attestation
- * and seat checks, since the relay can count activity outside the two displayed rounds.
+ * The relay shows attestations for the current and previous rounds. A rank inside the seat limit need not be an actual
+ * seat when finality is enforced.
  */
 export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
   const candidates: VoteCandidate[] = [];
@@ -217,16 +217,12 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
       if (!/^[a-z]{1,20}$/.test(name)) bad("validator name");
       const candidate: VoteCandidate = { name, address: address(item["address"], "validator address") };
       candidates.push(candidate);
-      if (typeof item["vote_offline"] === "boolean") {
-        if (item["vote_offline"]) candidate.voteWarning = "offline";
-        continue;
-      }
       const ranking = isRecord(item["ranking"]) ? item["ranking"] : {};
       const round = ranking["round"];
       const attested = isRecord(item["attestation"]) ? item["attestation"]["round"] : null;
       if (typeof attested === "number" && Number.isSafeInteger(attested) && attested >= 0 &&
           (typeof round !== "number" || attested === round || attested === round - 1)) continue;
-      if (ranking["seated"] === true) candidate.voteWarning = "no-attestation";
+      candidate.noAttestation = ranking["seated"] === true;
       checkSeat.push(candidate);
     }
     if (page["next_offset"] == null) break;
@@ -245,7 +241,7 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
         .then(readSeat).catch(() => null)));
     if (seats.every(seat => !seat)) break;
     seats.forEach((seat, index) => {
-      if (seat) batch[index].voteWarning = seat.seated || seat.change === "entering" ? "no-attestation" : undefined;
+      if (seat) batch[index].noAttestation = seat.seated || seat.change === "entering";
     });
   }
   return candidates;
