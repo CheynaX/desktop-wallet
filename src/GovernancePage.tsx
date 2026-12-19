@@ -1,4 +1,5 @@
 import { ArrowRight } from "lucide-react";
+import { canVote } from "./heartwoodNetwork";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 import { ValidatorTable } from "./ValidatorTable";
@@ -17,7 +18,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
     </dl>
     <ValidatorTable key={props.selectedWalletId} net={net} directory={data.validators} current={view?.info.vote}
       hideBalances={props.hideBalances}
-      actions={selected?.kind === "phrase" && view && !view.info.validatorName && onVote &&
+      actions={selected?.kind === "phrase" && view && canVote(view.info) && onVote &&
         <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
     {!props.directoryOnly && <section className="panel vt-current">
       <div className="panel-head"><h2>This wallet's vote</h2>

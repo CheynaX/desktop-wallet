@@ -66,7 +66,7 @@ import { APP_VERSION } from "./appVersion";
 import { canOpenPages } from "./openPage";
 import { checkForUpdate, openDownloadsReporting, openReleaseAssetReporting, primaryInstaller, type UpdateStatus, type VerifiedRelease } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
-import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
+import { accountDetails, canVote, heartwoodOf } from "./heartwoodNetwork";
 import type { PickedNetwork } from "./networks";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
@@ -1648,7 +1648,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
         <div className="wallet-band-actions">
           {canSign && readable && <button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button>}
           {readable && <button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button>}
-          {canSign && net && account && !account.info.validatorName &&
+          {canSign && net && account && canVote(account.info) &&
             <button onClick={() => onNavigate("vote")}><Vote size={16} />{account.info.vote.length ? "Change Vote" : "Start voting"}</button>}
           {readable && <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>}
           {readable && <button aria-label="More wallet actions" aria-expanded={showMore} aria-controls="wallet-actions"

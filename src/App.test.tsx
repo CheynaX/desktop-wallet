@@ -956,7 +956,7 @@ test.each([
   props.operations.votingOptions.mockResolvedValue({
     rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
     validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
-    identity: { vote: voted ? entries : [], validator: false, nonce: 1n, name: null },
+    identity: { vote: voted ? entries : [], canVote: true },
   });
   operationsOf.fake = () => props.operations;
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });

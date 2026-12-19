@@ -16,7 +16,7 @@ const entries = [{ validator: "alder", basisPoints: 5000 }, { validator: "balsam
 const options = {
   rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
   validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
-  identity: { vote: entries, validator: false, nonce: 1n, name: null },
+  identity: { vote: entries, canVote: true },
 };
 
 test("removing flagged picks across a filter keeps the others and respects the network minimum", async () => {
@@ -152,7 +152,7 @@ test("withdrawal shows the current vote and drafts an empty replacement", async 
 
 test("a validator account sees the current vote without either signing action", async () => {
   const { props } = testOperationScreen({});
-  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { ...options.identity, validator: true } });
+  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { ...options.identity, canVote: false } });
   render(<VotePage {...props} canSign />);
   expect(await screen.findByText("Validator accounts cannot vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Vote for validators" })).toBeNull();
@@ -339,7 +339,7 @@ test("the picker says how many validators the share cap asks for, with live prog
   const wide = {
     rules: { minEntries: 1, maxEntries: 25, maxBasisPointsPerValidator: 500 },
     validators: names.map(name => ({ name, address: `address of ${name}` })),
-    identity: { vote: [], validator: false, nonce: 1n, name: null },
+    identity: { vote: [], canVote: true },
   };
   const { props } = testOperationScreen({ kind: "vote", operation: { entries: [] } });
   props.operations.votingOptions.mockResolvedValue(wide);

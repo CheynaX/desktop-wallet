@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { openHeartwood } from "./heartwoodNetwork";
+import { canVote, openHeartwood } from "./heartwoodNetwork";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
 import { walletOperations } from "./walletOperations";
 
@@ -23,6 +23,61 @@ test("the adapter loads asset balances and identity on the saved connection", as
   for (const call of calls.filter(call => call.route.startsWith("/account/"))) {
     expect(call).toMatchObject({ base: RELAY_BASE, body: { network_identifier: { network: "devnet" }, account_identifier: { address: wallet.address } } });
   }
+});
+
+function votingRelay(details: unknown) {
+  return replay({
+    "/network/configuration": {
+      ...RECORDED.configuration,
+      milestone: { ...RECORDED.configuration.milestone, vote: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 } },
+    },
+    "/validator/list": { validators: [], next_offset: null },
+    "/account/details": details,
+  });
+}
+
+test.each([
+  { scenario: "ordinary named account", ever: false, validator: null, allowed: true },
+  { scenario: "active", ever: true, validator: { status: "active" }, allowed: false },
+  { scenario: "temporary", ever: true, validator: { status: "resigned_temporary" }, allowed: false },
+  { scenario: "permanent", ever: true, validator: { status: "resigned_permanent" }, allowed: true },
+  { scenario: "missing record", ever: true, validator: null, allowed: false },
+  { scenario: "missing status", ever: true, validator: {}, allowed: false },
+  { scenario: "missing history", ever: undefined, validator: { status: "resigned_permanent" }, allowed: false },
+  { scenario: "conflicting name", ever: true, validator: { status: "resigned_permanent", name: "another" }, allowed: false },
+  { scenario: "unknown status", ever: true, validator: { status: "unknown" }, allowed: false },
+  { scenario: "conflicting history", ever: false, validator: { status: "resigned_permanent" }, allowed: false },
+])("wallet shortcuts and voting agree for $scenario without losing validator history", async ({ ever, validator, allowed }) => {
+  const { post, calls } = votingRelay({
+    ...RECORDED.details, name: "alder", ever_validator: ever, validator,
+    vote: [{ validator: "birch", basis_points: 5000 }, { validator: "cedar", basis_points: 5000 }],
+  });
+  const { net } = await openHeartwood(setting, post);
+  const operations = walletOperations(net, setting, "profile", wallet);
+  const info = await net.accounts.get(wallet.address);
+  expect(canVote(info)).toBe(allowed);
+  if (ever) expect(info.validatorName).toBe(validator?.name ?? "alder");
+  expect((await operations.identity()).validator).toBe(ever === true);
+  const before = calls.length;
+  const options = await operations.votingOptions();
+  expect(options.identity.canVote).toBe(allowed);
+  expect(options.identity.vote).toEqual(info.vote);
+  expect(calls.slice(before).filter(call => call.route === "/account/details")).toHaveLength(1);
+});
+
+test("voting rejects a mismatched account or malformed vote and reads fresh data on retry", async () => {
+  const details = {
+    ...RECORDED.details, ever_validator: true, validator: { name: "alder", status: "resigned_permanent" },
+  };
+  let response: unknown = { ...details, address: "other-account" };
+  const { post } = votingRelay(() => response);
+  const { net } = await openHeartwood(setting, post);
+  const operations = walletOperations(net, setting, "profile", wallet);
+  await expect(operations.votingOptions()).rejects.toMatchObject({ code: "bad-answer", details: { what: "address" } });
+  response = { ...details, vote: [{ validator: "birch", basis_points: 10001 }] };
+  await expect(operations.votingOptions()).rejects.toMatchObject({ code: "bad-answer", details: { what: "vote[]" } });
+  response = details;
+  expect((await operations.votingOptions()).identity.canVote).toBe(true);
 });
 
 test("the adapter blocks operations without a pin or with another chain", async () => {

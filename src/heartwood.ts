@@ -137,6 +137,18 @@ function accountName(details: Json, address: string): string | undefined {
   const name = details["name"];
   return details["address"] === address && typeof name === "string" && /^[a-z]{1,20}$/.test(name) ? name : undefined;
 }
+
+/** Permanent resignation restores voting only. The account keeps its validator name and history. */
+export function accountAllowsVoting(details: Json, address: string): boolean {
+  if (details["address"] !== address) return false;
+  const validator = details["validator"];
+  if (details["ever_validator"] === false) return validator == null && details["validator_name"] == null;
+  if (details["ever_validator"] !== true || !isRecord(validator) || validator["status"] !== "resigned_permanent") return false;
+  const name = validator["name"] ?? details["validator_name"];
+  return name == null || (typeof name === "string" && /^[a-z]{1,20}$/.test(name) &&
+    (details["name"] == null || name === details["name"]));
+}
+
 function count(value: unknown, what: string): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what);
 }
@@ -211,6 +223,7 @@ export type AccountState = {
   /** How the account is authenticated (`key`, or another state), and the id of its key. */
   readonly authentication: { readonly state: string; readonly keyId: string | null } | null;
   readonly everValidator: boolean | null;
+  readonly canVote: boolean;
   /** The validator vote entries reported by `/account/details`, when present. */
   readonly vote?: readonly { readonly validator: string; readonly basisPoints: number }[];
   /** The validator name when this account is a validator, or null. */
@@ -450,6 +463,7 @@ export class HeartwoodReader {
       exists: details["exists"] === true || metadata["exists"] === true,
       authentication: authentication ? { state: text(authentication["state"], "authentication.state"), keyId: typeof authentication["key_id"] === "string" ? authentication["key_id"] : null } : null,
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
+      canVote: accountAllowsVoting(details, address),
       vote,
       validatorName,
       ...(registeredName ? { registeredName } : {}),

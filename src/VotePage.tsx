@@ -32,7 +32,7 @@ function VotePageRead({ onClose, ...props }: VotePageProps & { onClose: () => vo
     {readError || <p role="status">{copy.reading}</p>}
   </div></section>;
 
-  const allowed = !value.identity.validator && props.canSign;
+  const allowed = value.identity.canVote && props.canSign;
   if (allowed && action === "withdraw") return <>{readError}<WalletOperationFlow {...props} title={copy.withdraw} form={withdrawVote} ready onExit={onClose}>
     <p className="flow-note">{copy.withdrawHelp}</p>
     <div className="operation-withdraw-votes" role="region" aria-label="Vote to withdraw" tabIndex={0}>
@@ -145,7 +145,7 @@ function VoteFlow(props: VotePageProps & {
     <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
         <dd title={!wallet?.hideBalances && view && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
-          {wallet?.hideBalances ? "••••" : wallet && view && !identity.validator
+          {wallet?.hideBalances ? "••••" : wallet && view && identity.canVote
             ? Amount.format(view.balance, wallet.net.token.decimals, { maxFraction: 2, grouping: true }) : "—"}
           {" "}<small>{props.operations.ticker}</small>
         </dd>
@@ -171,7 +171,7 @@ function VoteFlow(props: VotePageProps & {
           {shareRange(editing ? vote.form.entries : identity.vote)}</dd>
       </div>
     </dl>
-    {!allowed && (identity.validator ? <p>{copy.validatorCannotVote}</p>
+    {!allowed && (!identity.canVote ? <p>{copy.validatorCannotVote}</p>
       : <details className="vt-view-only"><summary>{safeText(props.walletName)} is view-only · Choose a signing wallet</summary>
         {props.signingPrompt ?? <p>Select a wallet that can sign to change its vote.</p>}
       </details>)}

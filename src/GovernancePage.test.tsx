@@ -45,6 +45,23 @@ async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletD
 /** The "This wallet's vote" panel. */
 const yourVote = () => within(screen.getByRole("heading", { name: "This wallet's vote" }).closest("section")!);
 
+test.each([
+  { status: "resigned_permanent", kind: "phrase", offered: true },
+  { status: "resigned_permanent", kind: "watch", offered: false },
+  { status: "resigned_temporary", kind: "phrase", offered: false },
+  { status: "active", kind: "phrase", offered: false },
+] as const)("the voting shortcut respects $status and $kind access", async ({ status, kind, offered }) => {
+  const [address] = recordedAddresses();
+  const wallet: WalletReference = { id: "sample", name: "Sample", kind, address, createdAt: "2026-01-01" };
+  const sample = await recordedNetwork({ overrides: {
+    "/account/details": { address, ever_validator: true, validator: { name: "alder", status } },
+  } });
+  const data = await loadWalletData(sample.net, [wallet]);
+  render(<WalletGovernance net={sample.net} data={data} selectedWalletId={wallet.id}
+    onSelectWallet={() => {}} selected={wallet} onVote={() => {}} />);
+  expect(!!screen.queryByRole("button", { name: "Go to voting" })).toBe(offered);
+});
+
 test("a tracked wallet's vote shows as the node reports it, read-only, with no way to Voting when the profile cannot sign", async () => {
   const { wallet, data } = await trackedWallet();
   const { vote } = data.wallets[0].info;

@@ -132,6 +132,11 @@ export function accountDetails(info: AccountInfo): AccountState | null {
   return found ?? null;
 }
 
+/** Older account views have only the validator name. */
+export function canVote(info: AccountInfo): boolean {
+  return accountDetails(info)?.canVote ?? !info.validatorName;
+}
+
 function txRecord(entry: HistoryEntry): TxRecord {
   const record = {
     id: entry.id,

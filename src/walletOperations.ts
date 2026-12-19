@@ -11,7 +11,7 @@ import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import type { WalletReference } from "./storage";
-import { readVotingValidators } from "./validatorReads";
+import { readVotingIdentity, readVotingValidators } from "./validatorReads";
 import { ValidatorSession } from "./validatorSession";
 import { votePlatform, type VoteRefusal } from "./voteAttestation";
 import { addressProblem } from "./walletData";
@@ -117,7 +117,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     }),
     votingOptions: () => read(async current => {
       const [identity, rules, validators] = await Promise.all([
-        current.accountIdentity(wallet.address), current.votingRules(), readVotingValidators(current),
+        readVotingIdentity(current, wallet.address), current.votingRules(), readVotingValidators(current),
       ]);
       return { identity, rules, validators };
     }),

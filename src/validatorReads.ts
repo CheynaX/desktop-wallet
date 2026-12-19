@@ -8,6 +8,7 @@
 // busy or rate-limited answer is tried again after 2, 4 and 8 seconds.
 
 import { ask } from "./chainReads";
+import { accountAllowsVoting } from "./heartwood";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
@@ -156,6 +157,22 @@ export function readSeat(answer: Json): SeatState | null {
     withheldUntilRound: jailed === null ? null : count(jailed["withheld_until_round"], "withheld_until_round"),
     change: role,
   };
+}
+
+/** Read voting eligibility and the current vote from the same account snapshot. */
+export async function readVotingIdentity(reader: HeartwoodReader, address: string) {
+  const details = await ask(reader, "relay", "/account/details", { account_identifier: { address } });
+  if (details["address"] !== address) bad("address");
+  if (details["name"] != null && !/^[a-z]{1,20}$/.test(text(details["name"], "name"))) bad("name");
+  units(details["mempool_nonce"], "mempool_nonce");
+  const vote = list(details["vote"] ?? [], "vote").map(entry => {
+    const item = rec(entry, "vote[]");
+    const validator = text(item["validator"], "validator");
+    const basisPoints = count(item["basis_points"], "basis_points");
+    if (!/^[a-z]{1,20}$/.test(validator) || basisPoints > 10_000) bad("vote[]");
+    return { validator, basisPoints };
+  });
+  return { vote, canVote: accountAllowsVoting(details, address) };
 }
 
 export type VoteCandidate = { name: string; address: string; noAttestation?: boolean };
