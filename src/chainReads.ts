@@ -128,6 +128,25 @@ export function parseAccountRecord(answer: Json, address: string): AccountRecord
   };
 }
 
+/** Check the wallet providing a second or replacement key at the same tip as its signing record. */
+export async function readKeyWallet(reader: HeartwoodReader, address: string): Promise<'sent' | 'pending' | 'holding' | 'empty'> {
+  const answer = await ask(reader, 'relay', '/account/details', { account_identifier: { address } });
+  const { authentication, nonce, mempoolNonce } = parseAccountRecord(answer, address);
+  if (authentication.state !== 'none' || nonce > 0n) return 'sent';
+  if (mempoolNonce > 0n) return 'pending';
+
+  // The node counts balances in exists even on networks without asset details. Open locks are separate.
+  if (answer['exists'] === true || answer['name'] != null || answer['validator'] != null || answer['ever_validator'] === true
+    || list(answer['vote'] ?? [], 'vote').length || authentication.members.length) return 'holding';
+  const locks = rec(answer['locks'] ?? {}, 'locks');
+  if (list(locks['as_sender'] ?? [], 'as_sender').length || list(locks['as_recipient'] ?? [], 'as_recipient').length
+    || count(locks['sender_count'] ?? 0, 'sender_count') || count(locks['recipient_count'] ?? 0, 'recipient_count')) return 'holding';
+  const balances = list(answer['balances'] ?? [], 'balances');
+  if (balances.some(item => units(rec(item, 'balance')['value'], 'value') > 0n)) return 'holding';
+  if (!balances.length && answer['exists'] !== false) bad('exists');
+  return 'empty';
+}
+
 // ---- assets ---------------------------------------------------------------------------------------
 
 export type Authority =

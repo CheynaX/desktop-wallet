@@ -102,7 +102,7 @@ function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => vo
         <div className="panel-head"><h2><WalletMinimal size={19} aria-hidden="true" />Other signing wallets</h2>
           <span className="key-wallet">{others.length}</span>
         </div>
-        {others.length === 0 && <p>Need another key? Create or import a signing wallet under <strong>Wallets</strong> to add a second key, replace a key or set up multisig.</p>}
+        <p>For a second or replacement key, create an empty wallet under <strong>Wallets</strong> just for that key. Never use its address to receive.</p>
         {others.length > 0 && <ul className="operation-assets">{others.map(({ wallet: item, open }) => <li key={item.id}>
           <div><strong>{item.name}</strong><code>{item.address}</code>{notes[item.id] && <small role="alert">{notes[item.id]}</small>}</div>
           {open ? <span>Unlocked</span> : <button className="button button-secondary" disabled={busy} aria-label={`Unlock ${item.name}`} onClick={() => void unlock(item)}>Unlock</button>}
