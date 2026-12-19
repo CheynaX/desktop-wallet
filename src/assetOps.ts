@@ -12,7 +12,7 @@ import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
 import { sentenceFor } from './pqSentences';
-import { readAssetInfo, readKeyWallet, readLock } from './chainReads';
+import { readAssetInfo, readLock } from './chainReads';
 import type { AssetRelease } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
@@ -501,45 +501,26 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
 
 export type KeyHolder = { readonly name: string; readonly address: string };
 
-function keyWalletCheck(holder: KeyHolder) {
-  let status = 'This wallet could not be checked. Check that it is empty and unused before signing.';
-  return {
-    precheck: async (reader: HeartwoodReader) => {
-      const state = await readKeyWallet(reader, holder.address).catch(() => null);
-      if (state === 'sent') throw new PreSignRefusal('This wallet has already sent a transaction. The network will refuse its key. Choose an unused wallet.');
-      if (state === 'pending') throw new PreSignRefusal('This wallet has a pending transaction. Choose an unused wallet.');
-      if (state === 'holding') throw new PreSignRefusal('This wallet is not empty. Choose a new wallet just for this key.');
-      if (state === 'empty') status = 'This wallet is empty and has never sent a transaction.';
-    },
-    row: (): ReviewRow => ({
-      label: 'Signing wallet address', value: holder.address, mono: true,
-      note: `${status} Once this change takes effect, this address can never send on its own, even with the recovery words. Never use it to receive.`,
-    }),
-  };
-}
-
 export function secondKeyRequest(platform: WalletPlatform, secondHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  const wallet = keyWalletCheck(holder);
   return build(platform, 'id_draft_second_key_register', { secondKey: secondHandle }, memo, 'second-key-register', (op) => {
     need(typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
     return {
       title: 'Add a second key', rootDebit: 0n,
-      rows: [{ label: 'Second key from', value: holder.name }, wallet.row(), { label: 'Second key id', value: op['keyId'] as string, mono: true },
+      rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: op['keyId'] as string, mono: true },
         { label: 'What it means', value: 'From the next block on, every transaction of this account needs BOTH keys. If you lose either key, you can no longer send from this account and the funds stay in it. Keep both wallets and their recovery words.' }],
     };
-  }, undefined, { precheck: wallet.precheck });
+  });
 }
 
 export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  const wallet = keyWalletCheck(holder);
   return build(platform, 'id_draft_key_rotate', { target, newKey: newHandle }, memo, 'key-rotate', (op) => {
     need(op['target'] === target && typeof op['newKeyId'] === 'string' && isId(op['newKeyId'] as string));
     return {
       title: target === 'account' ? 'Replace the account key' : 'Replace the second key', rootDebit: 0n,
-      rows: [{ label: 'New key from', value: holder.name }, wallet.row(), { label: 'New key id', value: op['newKeyId'] as string, mono: true },
+      rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['newKeyId'] as string, mono: true },
         { label: 'What it means', value: 'The old key stops working for this account at once; only the new key signs from the next block on. If you lose the new key, you can no longer send from this account. Keep its wallet and recovery words.' }],
     };
-  }, undefined, { precheck: wallet.precheck });
+  });
 }
 
 export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): GuardedRequest {
