@@ -105,7 +105,6 @@
 .validator-profile-status { display: flex; align-items: center; gap: 8px; }
 .validator-profile-status::before { content: ""; flex: none; height: 7px; width: 7px; border-radius: 50%; background: currentColor; }
 .validator-profile-status[data-status="active"] { color: var(--green); }
-.validator-profile-status[data-status="standby"] { color: var(--accent); }
 .validator-profile-facts.flow-facts > .validator-profile-dashboard {
   grid-column: 1 / -1;
   display: flex;

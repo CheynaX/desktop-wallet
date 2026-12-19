@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import { AccountKeysPage } from "./AccountKeysPage";
+import * as keys from "./pqKeys";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
@@ -659,6 +660,98 @@ test("the key pages offer a second key, a new key and a multisig, and ask to unl
   const review = await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
   // One member is not a multisig, and nothing is reviewed without the confirmation.
   expect(review.disabled).toBe(true);
+});
+
+const spare = { id: "w2", name: "Spare", kind: "phrase", address: "tice1spare", createdAt: "", publicKey: "cd".repeat(8) };
+const keyActions = ["Add a second key", "Replace the account key", "Replace the second key"] as const;
+
+async function chooseKey(action: typeof keyActions[number], details: Record<string, unknown> | null, reads = {}) {
+  const post = vi.fn(async (_base: string, route: string, body: { account_identifier: { address: string } }) => {
+    if (route !== "/account/details") throw new Error(route);
+    const { address } = body.account_identifier;
+    const record = { address, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" } };
+    if (address === FUNDED_ADDRESS) return { ...record, authentication: { state: action === keyActions[2] ? "key_and_second" : "key" } };
+    if (!details) throw new Error("offline");
+    return { ...record, exists: false, balances: [{ value: "0" }], ...details };
+  });
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post, ...reads };
+  const draft = action === keyActions[0] ? { kind: "second-key-register", operation: { keyId: LOCK } }
+    : { kind: "key-rotate", operation: { newKeyId: LOCK, target: action === keyActions[1] ? "account" : "second" } };
+  const { props, command } = account(draft, { peers: [{ wallet: spare, open: true }], reader });
+  const held = vi.spyOn(keys, "pqKeyFor").mockReturnValue({ ...spare, handle: 12 });
+  onTestFinished(() => { held.mockRestore(); });
+  render(<AccountKeysPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: action }));
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: spare.id } });
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await waitFor(() => expect(post).toHaveBeenCalledWith("relay", "/account/details", expect.objectContaining({ account_identifier: { address: spare.address } })));
+  return command;
+}
+
+test.each([
+  ["a balance", { balances: [{ value: "1" }] }],
+  ["an asset", { balances: [{ value: "0" }, { value: "1" }] }],
+  ["a balance on a network without asset details", { exists: true, balances: undefined }],
+  ["a lock as recipient", { locks: { as_recipient: [{}] } }],
+  ["a lock as sender", { locks: { sender_count: 1 } }],
+  ["a name", { name: "pine" }],
+  ["a vote", { vote: [{ validator: "pine" }] }],
+  ["a validator", { validator: { name: "pine", status: "active" } }],
+  ["a membership", { authentication: { state: "none", members: [{ member: 0, key_id: LOCK }] } }],
+] as const)("a wallet with %s cannot provide a second key", async (_, state) => {
+  const command = await chooseKey(keyActions[0], state);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/wallet is not empty/i);
+  expect(command).not.toHaveBeenCalledWith("id_draft_second_key_register", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+});
+
+test.each([
+  [{ nonce: "1", authentication: { state: "key", key_id: LOCK }, exists: true }, /network will refuse/i],
+  [{ mempool_nonce: "1" }, /pending transaction/i],
+] as const)("a used wallet is refused before drafting a replacement key (%j)", async (state, reason) => {
+  const command = await chooseKey(keyActions[1], state);
+  expect((await screen.findByRole("alert")).textContent).toMatch(reason);
+  expect(command).not.toHaveBeenCalledWith("id_draft_key_rotate", expect.anything());
+});
+
+test.each(keyActions)("%s needs a separate confirmation for the chosen address on review", async action => {
+  const command = await chooseKey(action, { locks: { as_sender: [], as_recipient: [], sender_count: 0, recipient_count: 0 } });
+  const sign = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  const row = within(screen.getByLabelText("What you sign")).getByText("Signing wallet address").nextElementSibling;
+  expect(row?.textContent).toContain(spare.address);
+  expect(row?.textContent).toMatch(/has never sent.*can never send on its own/i);
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(sign);
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  fireEvent.click(screen.getByRole("checkbox", { name: /can never send on its own/i }));
+  fireEvent.click(sign);
+  await waitFor(() => expect(command).toHaveBeenCalledWith("id_draft_sign", expect.anything()));
+});
+
+test("the chosen wallet is checked even if the active balance is unavailable", async () => {
+  const command = await chooseKey(keyActions[1], { name: "pine" }, { account: async () => { throw new Error("offline"); } });
+  expect((await screen.findByRole("alert")).textContent).toMatch(/wallet is not empty/i);
+  expect(command).not.toHaveBeenCalledWith("id_draft_key_rotate", expect.anything());
+});
+
+test("editing a key change requires a fresh review confirmation", async () => {
+  await chooseKey(keyActions[1], {});
+  fireEvent.click(await screen.findByRole("checkbox", { name: /can never send on its own/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" })).disabled).toBe(true);
+});
+
+test("an unreadable signing wallet gets an explicit warning and confirmation", async () => {
+  await chooseKey(keyActions[2], null);
+  const sign = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  const review = within(screen.getByLabelText("What you sign"));
+  expect(review.getByText(/could not be checked.*can never send on its own/i)).toBeTruthy();
+  expect(review.queryByText(/has never sent/)).toBeNull();
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /can never send on its own/i }));
+  expect(sign.disabled).toBe(false);
 });
 
 test("a validator key change and the reward share are desktop pages with their own refusals", async () => {
