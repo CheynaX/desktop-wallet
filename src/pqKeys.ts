@@ -52,6 +52,7 @@ export { PqError };
 const SENTENCES: Readonly<Record<string, string>> = {
   WrongPasswordOrCorrupt: "The password is wrong, or this keystore is damaged.",
   WrongPassword: "That password did not unlock this profile.",
+  VaultChanged: "The wallet data changed in another window. Lock and open this profile again.",
   VaultLocked: "This profile is locked. Unlock it to continue.",
   ProfileNotFound: "That profile was not found.",
   ProfileExists: "A profile with this ID already exists.",
