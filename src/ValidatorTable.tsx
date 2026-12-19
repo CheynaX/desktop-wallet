@@ -206,10 +206,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       <div className="vt-tools" ref={toolbar}>
         <div className="vt-tabs">
           {tab("All validators", "all", rows.length)}
-          {choice ? tab("Selected", "all", selected.size, true) : <>
-            {tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
-            {tab("Standby", "standby", rows.filter(row => row.info?.status === "standby").length)}
-          </>}
+          {choice ? tab("Selected", "all", selected.size, true)
+            : tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
         </div>
         <div className="vt-search-tools">
           <label className="vt-search"><Search size={16} aria-hidden="true" />

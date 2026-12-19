@@ -246,6 +246,23 @@ async function votingWallet() {
   return { net, data: { ...read, validators }, selectedWalletId: "", onSelectWallet: () => {} };
 }
 
+test("a slow voting list is displayed while one refresh catches up with newer blocks", async () => {
+  const { props } = testOperationScreen({});
+  let finish!: (value: typeof options) => void;
+  props.operations.votingOptions.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const page = (height: bigint) => <VotePage {...props} canSign={false} height={height} />;
+  const { rerender } = render(page(1n));
+  const first = finish;
+  for (const height of [2n, 3n, 4n]) rerender(page(height));
+  expect(props.operations.votingOptions).toHaveBeenCalledTimes(1);
+  await act(async () => first(options));
+  expect(screen.getByRole("button", { name: "Details for alder" })).toBeTruthy();
+  expect(props.operations.votingOptions).toHaveBeenCalledTimes(2);
+  await act(async () => finish({ ...options, validators: [options.validators[1]] }));
+  expect(screen.queryByRole("button", { name: "Details for alder" })).toBeNull();
+  expect(props.operations.votingOptions).toHaveBeenCalledTimes(2);
+});
+
 test("view-only voting pages by current seats, keeps rank order on refresh and offers no editing", async () => {
   const wallet = await votingWallet();
   const { props } = testOperationScreen({});
