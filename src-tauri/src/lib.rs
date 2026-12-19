@@ -1017,13 +1017,7 @@ fn copy_before_upgrade_write(source: &Path, backup: &Path) -> std::io::Result<()
     }
 }
 
-fn backup_wallet_index(path: &Path) -> Result<(), String> {
-    copy_before_upgrade_write(path, &path.with_extension(UPGRADE_INDEX_BACKUP))
-        .map_err(|error| format!("Could not back up wallet metadata: {}", io_reason(&error)))
-}
-
 fn write_state_file(path: &Path, serialized: &[u8]) -> Result<(), String> {
-    backup_wallet_index(path)?;
     let dir = path
         .parent()
         .ok_or("Could not find local app data directory.")?;
@@ -3451,6 +3445,53 @@ fn read_index(path: &Path) -> Result<AppIndexV3, String> {
     decode_index(&data)
 }
 
+/// Only the transition from a plain profile index to the first vault needs a copy.
+fn backup_legacy_index(path: &Path, index: &AppIndexV3) -> Result<(), VaultError> {
+    if index.profiles.is_empty() && !index.legacy_profiles.is_empty() && !is_v3_index_file(path) {
+        copy_before_upgrade_write(path, &path.with_extension(UPGRADE_INDEX_BACKUP)).map_err(
+            |error| {
+                VaultError::io_error(format!(
+                    "Could not back up wallet metadata: {}",
+                    io_reason(&error)
+                ))
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn remove_upgrade_copy(path: &Path) -> Result<(), VaultError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(VaultError::io_error(format!(
+            "Could not remove the upgrade copy: {}",
+            io_reason(&error)
+        ))),
+    }
+}
+
+fn remove_vault_copy(data_dir: &Path, profile_id: &str) -> Result<(), VaultError> {
+    let path = vault_file_path(data_dir, profile_id)?;
+    remove_upgrade_copy(&path.with_extension(UPGRADE_VAULT_BACKUP))
+}
+
+fn remove_from_index_copy(path: &Path, profile_id: &str) -> Result<(), VaultError> {
+    let Ok(mut index) = read_index(path) else {
+        return remove_upgrade_copy(path);
+    };
+    let count = index.profiles.len() + index.legacy_profiles.len();
+    index.profiles.retain(|p| p.id != profile_id);
+    index.legacy_profiles.retain(|p| p.id != profile_id);
+    if index.profiles.is_empty() && index.legacy_profiles.is_empty() {
+        remove_upgrade_copy(path)
+    } else if index.profiles.len() + index.legacy_profiles.len() != count {
+        write_index_file(path, &index)
+    } else {
+        Ok(())
+    }
+}
+
 fn write_index_file(path: &Path, index: &AppIndexV3) -> Result<(), VaultError> {
     validate_index(index).map_err(VaultError::invalid_argument)?;
     let serialized = if index.profiles.is_empty() && !index.legacy_profiles.is_empty() {
@@ -3528,16 +3569,6 @@ fn write_vault_file(data_dir: &Path, profile_id: &str, envelope: &[u8]) -> Resul
         return Err(VaultError::invalid_argument("Profile vault is too large."));
     }
     let path = vault_file_path(data_dir, profile_id)?;
-    // Snapshot the index even when this save changes only data inside an existing vault.
-    backup_wallet_index(&data_dir.join(STATE_FILE_NAME)).map_err(VaultError::io_error)?;
-    copy_before_upgrade_write(&path, &path.with_extension(UPGRADE_VAULT_BACKUP)).map_err(
-        |error| {
-            VaultError::io_error(format!(
-                "Could not back up the profile vault: {}",
-                io_reason(&error)
-            ))
-        },
-    )?;
     let dir = path
         .parent()
         .ok_or_else(|| VaultError::io_error("Could not find the vault directory."))?;
@@ -3885,6 +3916,7 @@ fn profile_create_in(
     if session.generation != generation {
         return Err(VaultError::vault_locked());
     }
+    backup_legacy_index(&state_file, &index)?;
     write_vault_file(data_dir, &profile.id, &envelope)?;
     index.profiles.push(index_entry_from_profile(&profile));
     if let Err(error) = write_index_file(&state_file, &index) {
@@ -4000,6 +4032,10 @@ fn profile_unlock_in(
         legacy_password_wallet_ids: payload.legacy_password_wallet_ids.clone(),
     });
     drop(session);
+
+    // Retry on every successful unlock so a busy file cannot block access to the profile.
+    let _ = remove_vault_copy(data_dir, profile_id);
+    let _ = remove_upgrade_copy(&state_file.with_extension(UPGRADE_INDEX_BACKUP));
 
     Ok(UnlockedProfileResponse {
         profile: payload.profile,
@@ -4426,7 +4462,9 @@ fn profile_change_password_in(
     }
     drop(session);
 
-    Ok(())
+    remove_vault_copy(data_dir, profile_id).map_err(|_| {
+        VaultError::io_error("The password was changed, but the upgrade copy could not be removed.")
+    })
 }
 
 /// Core of `profile_rename_locked`, testable without a Tauri window.
@@ -4626,11 +4664,15 @@ fn profile_remove_in(
     } else {
         return Err(VaultError::profile_not_found());
     }
+    let copy = state_file.with_extension(UPGRADE_INDEX_BACKUP);
+    if index.profiles.is_empty() && index.legacy_profiles.is_empty() {
+        remove_upgrade_copy(&copy)?;
+    } else {
+        remove_from_index_copy(&copy, profile_id)?;
+    }
+    remove_vault_copy(data_dir, profile_id)?;
     write_index_file(&state_file, &index)?;
     let _ = delete_vault_file(data_dir, profile_id);
-    if let Ok(path) = vault_file_path(data_dir, profile_id) {
-        let _ = fs::remove_file(path.with_extension(UPGRADE_VAULT_BACKUP));
-    }
     let _ = delete_profile_keystores(ks_root, profile_id);
 
     let mut session = lock_vault_session(vault);
@@ -4684,14 +4726,15 @@ fn profile_reset_all_in(
 
     let _guard = persistence_guard(lock)?;
     let state_file = data_dir.join(STATE_FILE_NAME);
-    backup_wallet_index(&state_file).map_err(VaultError::io_error)?;
+    remove_upgrade_copy(&state_file.with_extension(UPGRADE_INDEX_BACKUP))?;
     {
         let mut session = lock_vault_session(vault);
         session.lock_now();
         session.attempts.clear();
     }
     let _ = delete_all_keystores(ks_root);
-    let _ = removed(fs::remove_dir_all(vault_dir(data_dir)));
+    removed(fs::remove_dir_all(vault_dir(data_dir)))
+        .map_err(|_| VaultError::io_error("Could not remove the profile vaults."))?;
     let empty = AppIndexV3::default();
     write_index_file(&state_file, &empty)?;
     Ok(index_response(&empty))
@@ -4837,6 +4880,7 @@ fn profile_migrate_begin_in(
     if session.generation != generation {
         return Err(VaultError::vault_locked());
     }
+    backup_legacy_index(&state_file, &index)?;
     write_vault_file(data_dir, profile_id, &envelope)?;
     index.legacy_profiles.remove(pos);
     index.profiles.push(index_entry_from_profile(&legacy));
@@ -9482,6 +9526,10 @@ mod tests {
 
         profile_create_in(&data_dir, &lock, &vault, profile, secret_of(old_pw)).unwrap();
 
+        let path = vault_file_path(&data_dir, "rot-1").unwrap();
+        let copy = path.with_extension(UPGRADE_VAULT_BACKUP);
+        fs::copy(&path, &copy).unwrap();
+
         // Crash window 1: interrupted AFTER swapping .irks, BEFORE committing new .irvault.
         let crash_err = profile_change_password_in(
             &data_dir,
@@ -9496,6 +9544,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(crash_err.code, "IoError");
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(&path).unwrap());
         assert!(keystore_backup_path(&ks_root, "rot-1", "w-1", 1)
             .unwrap()
             .is_file());
@@ -9526,6 +9575,7 @@ mod tests {
         .unwrap());
 
         // Normal rotation succeeds: vault and keystore now open with new_pw, and backups are gone.
+        fs::copy(&path, &copy).unwrap();
         profile_change_password_in(
             &data_dir,
             &ks_root,
@@ -9538,6 +9588,7 @@ mod tests {
             false,
         )
         .unwrap();
+        assert!(!copy.exists());
         let rotated_irks = read_keystore(&ks_root, "rot-1", "w-1").unwrap().unwrap();
         assert!(tauri_plugin_iceroot::check_keystore_password_for_profile(
             &profile_json,
@@ -9737,6 +9788,7 @@ mod tests {
         )
         .unwrap();
         assert!(after_remove.profiles.is_empty());
+        assert!(!state_file.with_extension(UPGRADE_INDEX_BACKUP).exists());
         assert!(!vault_file_path(&data_dir, "leg-1").unwrap().exists());
         assert!(!profile_keystore_dir(&ks_root, "leg-1").unwrap().exists());
     }
@@ -9769,6 +9821,14 @@ mod tests {
         )
         .unwrap();
 
+        let index = data_dir.join(STATE_FILE_NAME);
+        let copy = index.with_extension(UPGRADE_INDEX_BACKUP);
+        fs::copy(&index, &copy).unwrap();
+        let path = vault_file_path(&data_dir, "rst-1").unwrap();
+        fs::copy(&path, path.with_extension(UPGRADE_VAULT_BACKUP)).unwrap();
+        let other = vault_file_path(&data_dir, "other").unwrap();
+        fs::copy(&path, other.with_extension(UPGRADE_VAULT_BACKUP)).unwrap();
+
         // Wrong password refused.
         let wrong = profile_reset_all_in(
             &data_dir,
@@ -9782,7 +9842,8 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(wrong.code, "WrongPassword");
-        assert!(vault_file_path(&data_dir, "rst-1").unwrap().exists());
+        assert!(path.exists());
+        assert!(copy.exists());
 
         // Correct password clears vaults, keystores, session, and resets index.
         let cleared = profile_reset_all_in(
@@ -9797,6 +9858,8 @@ mod tests {
         )
         .unwrap();
         assert!(cleared.profiles.is_empty());
+        assert!(!copy.exists());
+        assert!(read_index(&index).unwrap().profiles.is_empty());
         assert!(!vault_dir(&data_dir).exists());
         assert!(lock_vault_session(&vault).unlocked.is_none());
     }
@@ -9849,6 +9912,92 @@ mod tests {
             Instant::now(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn remove_profile_prunes_legacy_and_current_copies_and_discards_unreadable_copies() {
+        for version in [2, 3, 0] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            let lock = PersistenceLock(Arc::new(Mutex::new(())));
+            let vault = Arc::new(Mutex::new(VaultSession::default()));
+            let index = dir.join(STATE_FILE_NAME);
+            fs::write(&index, fixture("app-state.json")).unwrap();
+            fs::create_dir(vault_dir(dir)).unwrap();
+            let copy = index.with_extension(UPGRADE_INDEX_BACKUP);
+            let savings = vault_file_path(dir, PROFILE_ID)
+                .unwrap()
+                .with_extension(UPGRADE_VAULT_BACKUP);
+            let travel = vault_file_path(dir, "travel")
+                .unwrap()
+                .with_extension(UPGRADE_VAULT_BACKUP);
+            fs::write(&savings, b"savings").unwrap();
+            fs::write(&travel, b"travel").unwrap();
+            let mut old = read_index(&index).unwrap();
+            old.profiles.truncate(2);
+            if version == 2 {
+                old.legacy_profiles = old.profiles.iter().map(|p| user_profile(&p.id)).collect();
+                old.profiles.clear();
+            }
+            if version == 0 {
+                fs::write(&copy, b"invalid").unwrap();
+            } else {
+                write_index_file(&copy, &old).unwrap();
+            }
+            let remove = |id, name| {
+                profile_remove_in(
+                    dir,
+                    &dir.join("keystores"),
+                    &lock,
+                    &vault,
+                    id,
+                    None,
+                    Some(name),
+                    Instant::now(),
+                )
+                .unwrap();
+            };
+            remove("travel", "Travel");
+            assert!(!travel.exists());
+            assert_eq!(fs::read(&savings).unwrap(), b"savings");
+            if version == 0 {
+                assert!(!copy.exists());
+            } else {
+                let saved = index_response(&read_index(&copy).unwrap());
+                assert_eq!(saved.profiles.len(), 1);
+                assert_eq!(saved.profiles[0].id, PROFILE_ID);
+                assert_eq!(saved.profiles[0].requires_migration, version == 2);
+            }
+            remove(PROFILE_ID, "North Shore Savings");
+            assert!(!copy.exists());
+            assert!(!savings.exists());
+            assert_eq!(read_index(&index).unwrap().profiles[0].id, "studio");
+        }
+    }
+
+    #[test]
+    fn unlock_retries_copy_cleanup_without_blocking_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let envelope = seed_v3(dir);
+        let index = dir
+            .join(STATE_FILE_NAME)
+            .with_extension(UPGRADE_INDEX_BACKUP);
+        let copy = vault_file_path(dir, PROFILE_ID)
+            .unwrap()
+            .with_extension(UPGRADE_VAULT_BACKUP);
+        fs::write(&index, fixture("app-state.json")).unwrap();
+        fs::create_dir(&copy).unwrap();
+        unlock(dir, &lock, &vault);
+        assert!(!index.exists());
+        assert!(copy.is_dir());
+        lock_vault_session(&vault).lock_now();
+        fs::remove_dir(&copy).unwrap();
+        fs::write(&copy, envelope).unwrap();
+        unlock(dir, &lock, &vault);
+        assert!(!copy.exists());
     }
 
     #[test]
@@ -9915,52 +10064,52 @@ mod tests {
     }
 
     #[test]
-    fn v0_2_0_profile_round_trips_and_preserves_earlier_backups() {
+    fn v0_2_0_profile_round_trips_and_retires_earlier_copies() {
         check_profile_upgrade("0.2.0");
     }
 
     #[test]
-    fn v0_2_1_profile_round_trips_and_preserves_earlier_backups() {
+    fn v0_2_1_profile_round_trips_and_retires_earlier_copies() {
         check_profile_upgrade("0.2.1");
     }
 
     #[test]
-    fn v0_2_2_profile_round_trips_and_preserves_earlier_backups() {
+    fn v0_2_2_profile_round_trips_and_retires_earlier_copies() {
         check_profile_upgrade("0.2.2");
     }
 
     #[test]
-    fn v0_2_3_profile_round_trips_and_preserves_earlier_backups() {
+    fn v0_2_3_profile_round_trips_and_retires_earlier_copies() {
         check_profile_upgrade("0.2.3");
     }
 
     #[test]
-    fn v0_2_4_profile_round_trips_and_preserves_earlier_backups() {
+    fn v0_2_4_profile_round_trips_and_retires_earlier_copies() {
         check_profile_upgrade("0.2.4");
     }
 
     #[test]
-    fn v0_2_5_profile_round_trips_and_preserves_earlier_backups() {
+    fn v0_2_5_profile_round_trips_and_retires_earlier_copies() {
         check_profile_upgrade("0.2.5");
     }
 
     #[test]
-    fn v0_2_6_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+    fn v0_2_6_profile_round_trips_and_preserves_swap_receipt() {
         check_profile_upgrade("0.2.6");
     }
 
     #[test]
-    fn v0_2_7_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+    fn v0_2_7_profile_round_trips_and_preserves_swap_receipt() {
         check_profile_upgrade("0.2.7");
     }
 
     #[test]
-    fn v0_2_8_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+    fn v0_2_8_profile_round_trips_and_preserves_swap_receipt() {
         check_profile_upgrade("0.2.8");
     }
 
     #[test]
-    fn v0_2_9_profile_round_trips_and_preserves_swap_receipt_and_backups() {
+    fn v0_2_9_profile_round_trips_and_preserves_swap_receipt() {
         check_profile_upgrade("0.2.9");
     }
 
@@ -9969,7 +10118,7 @@ mod tests {
         let dir = temp.path();
         let index = dir.join(STATE_FILE_NAME);
         let path = vault_file_path(dir, PROFILE_ID).unwrap();
-        let old_vault = seed_v3(dir);
+        seed_v3(dir);
         let index_backup = index.with_extension(UPGRADE_INDEX_BACKUP);
         let vault_backup = path.with_extension(UPGRADE_VAULT_BACKUP);
         fs::rename(&index, &index_backup).unwrap();
@@ -9984,6 +10133,8 @@ mod tests {
         let lock = PersistenceLock(Arc::new(Mutex::new(())));
         let vault = Arc::new(Mutex::new(VaultSession::default()));
         let mut profile = unlock(dir, &lock, &vault).profile;
+        assert!(!index_backup.exists());
+        assert!(!vault_backup.exists());
         assert_eq!(
             serde_json::to_value(&profile).unwrap(),
             expected_vault["profile"]
@@ -10020,8 +10171,8 @@ mod tests {
             serde_json::to_value(read_index(&index).unwrap()).unwrap(),
             expected_index
         );
-        assert_eq!(fs::read(&index_backup).unwrap(), fixture("app-state.json"));
-        assert_eq!(fs::read(&vault_backup).unwrap(), old_vault);
+        assert!(!index_backup.exists());
+        assert!(!vault_backup.exists());
     }
 
     #[test]
@@ -10057,14 +10208,26 @@ mod tests {
         let index = read_index(&path).unwrap();
         assert!(index.legacy_profiles.is_empty());
         assert_eq!(index.profiles[0].background_id.as_deref(), Some("glacier"));
+        let copy = path.with_extension(UPGRADE_INDEX_BACKUP);
+        assert_eq!(fs::read(&copy).unwrap(), bytes);
+        lock_vault_session(&vault).lock_now();
+        let wrong = profile_unlock_in(
+            dir.path(),
+            &dir.path().join("keystores"),
+            &lock,
+            &vault,
+            PROFILE_ID,
+            secret_of("wrong password 2026"),
+            Instant::now(),
+        )
+        .unwrap_err();
+        assert_eq!(wrong.code, "WrongPassword");
+        assert_eq!(fs::read(&copy).unwrap(), bytes);
         assert_eq!(
             serde_json::to_value(unlock(dir.path(), &lock, &vault).profile).unwrap(),
             *expected
         );
-        assert_eq!(
-            fs::read(path.with_extension(UPGRADE_INDEX_BACKUP)).unwrap(),
-            bytes
-        );
+        assert!(!copy.exists());
     }
 
     #[test]
@@ -10174,7 +10337,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_safety_copies_are_byte_exact_and_created_once() {
+    fn repeated_saves_of_current_profiles_do_not_create_upgrade_copies() {
         let dir = tempfile::tempdir().unwrap();
         let original_vault = seed_v3(dir.path());
         let lock = PersistenceLock(Arc::new(Mutex::new(())));
@@ -10194,8 +10357,8 @@ mod tests {
         for name in ["Updated savings", "Long-term savings"] {
             profile.name = name.into();
             profile_save_in(dir.path(), &lock, &vault, profile.clone(), &confirm).unwrap();
-            assert_eq!(fs::read(&index_backup).unwrap(), fixture("app-state.json"));
-            assert_eq!(fs::read(&vault_backup).unwrap(), original_vault);
+            assert!(!index_backup.exists());
+            assert!(!vault_backup.exists());
             assert_ne!(fs::read(&index_path).unwrap(), fixture("app-state.json"));
             assert_ne!(fs::read(&vault_path).unwrap(), original_vault);
             assert_eq!(read_index(&index_path).unwrap().profiles[0].name, name);
