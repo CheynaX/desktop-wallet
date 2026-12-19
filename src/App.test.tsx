@@ -853,7 +853,7 @@ test("registering a validator from the app shows the node's commands with the ch
   const [held] = recordedAddresses();
   const platform = validatorPlatform({ network: "testnet" });
   const session = (onSent: () => void) => new ValidatorSession({
-    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: async () => 2, pin: validatorPin,
+    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: () => 2, pin: validatorPin,
     balance: async () => 1_000n * 10n ** 18n, reader: null, onSent,
   });
   const operations = {

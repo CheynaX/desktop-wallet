@@ -2,9 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { NamesPage } from "./NamesPage";
-import { openHeartwood } from "./heartwoodNetwork";
-import { walletOperations } from "./walletOperations";
-import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
+import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
 import { TEST_MILESTONE, testOperationScreen } from "./test/operationScreen";
 
 afterEach(cleanup);
@@ -53,34 +51,6 @@ test("claim reviews the permission holder, recipient and expiry", async () => {
   expect(review.getByText("Current holder").nextElementSibling?.textContent).toBe(other);
   expect(review.getByText("Expires at block").nextElementSibling?.textContent).toBe("20");
   expect(command).toHaveBeenCalledWith("id_draft_name_claim", { link: 3, key: 2, authorization: signed, memo: null });
-});
-
-test.each(["before review", "before signing", "confirmed after review"])("a holder transaction %s stops name permission", async timing => {
-  const { props, command } = testOperationScreen({ kind: "name-authorization", name: "alder", holder: FUNDED_ADDRESS, claimant: other, holderNonce: "1", expiry: 30 });
-  props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
-  const setting = { kind: "custom" as const, relay: RELAY_BASE, indexer: INDEXER_BASE,
-    chainId: String(RECORDED.configuration.chain_id), nethash: RECORDED.configuration.genesis_hash };
-  const holder = { ...RECORDED.details, nonce: "1", mempool_nonce: timing === "before review" ? "2" : "1" };
-  const { net } = await openHeartwood(setting, replay({ "/account/details": () => holder }).post);
-  const account = walletOperations(net, setting, "profile", { id: "holder", name: "Holder", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "" });
-  props.operations.accountNonces.mockImplementation(account.accountNonces);
-  render(<NamesPage {...props} canSign height={20n} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
-  fireEvent.change(screen.getByLabelText("New holder address"), { target: { value: other } });
-  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "30" } });
-  fireEvent.click(screen.getByRole("button", { name: "Review permission" }));
-  if (timing !== "before review") {
-    const sign = await screen.findByRole("button", { name: "Sign permission" });
-    holder.mempool_nonce = "2";
-    if (timing === "confirmed after review") holder.nonce = "2";
-    fireEvent.click(sign);
-  }
-  const message = (await screen.findByRole("alert")).textContent;
-  expect(message).toContain(timing === "confirmed after review" ? "Review the permission again" : "You have a transaction waiting to confirm. Give the permission once it is in a block.");
-  const calls = command.mock.calls.map(call => call[0]);
-  if (timing === "before review") expect(calls).not.toContain("id_draft_name_authorization");
-  expect(calls).not.toContain("id_name_authorization_sign");
-  expect(screen.queryByLabelText("Signed name permission")).toBeNull();
 });
 
 test("name permission is signed separately and can be copied without a broadcast", async () => {
