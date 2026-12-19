@@ -1613,10 +1613,11 @@ const CARGO_TABLES = ["package", "lib", "build-dependencies", "dependencies", "d
  * The SDK's Tauri plugin and the crates it builds on, vendored in this repository so that it builds on its
  * own: no path outside the repository, no git dependency. The tree is pinned whole by `pins.vendored`
  * (`vendoredTree`), the lock lists its crates in `pins.cargoLock.local`, and its sources are not read as the
- * app's. The only path dependencies are the plugin and its two Heartwood verification crates, and the ONLY `[patch.crates-io]`
+ * app's. The only path dependencies are the plugin, its SDK bindings and two Heartwood crates, and the ONLY `[patch.crates-io]`
  * entries are the node's twelve signature-deciding crates, each at its vendored copy.
  */
 const VENDORED_DEPENDENCIES: Record<string, string> = {
+  "iceroot-sdk-bindings": `../${VENDORED_ROOT}/crates/iceroot-sdk-bindings`,
   "tauri-plugin-iceroot": `../${VENDORED_ROOT}/crates/tauri-plugin-iceroot`,
   "heartwood-crypto": `../${VENDORED_ROOT}/vendor/heartwood/packages/crypto`,
   "heartwood-primitives": `../${VENDORED_ROOT}/vendor/heartwood/packages/primitives`,
