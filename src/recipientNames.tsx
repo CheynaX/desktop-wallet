@@ -65,6 +65,25 @@ async function lookup(names: string[], resolve: Resolve | undefined, active: () 
   return answers;
 }
 
+/** Check an import before touching the form. The form still looks up each name independently. */
+export function useImportLookup(resolve: Resolve | undefined, check: AccountOperations["addressCheck"]) {
+  const session = useContext(LastHolders);
+  return async (values: string[], active: () => boolean) => {
+    const labels = values.map(asName);
+    const answers = await lookup([...new Set(labels.filter(Boolean))], resolve, active);
+    if (!active()) return null;
+    return values.map((value, index) => {
+      const name = labels[index];
+      const answer = answers.get(name);
+      const address = answer?.address ?? value;
+      const problem = answer?.problem ?? check(address);
+      // Keep the earlier comparison until the form can display any change to the user.
+      if (name && !problem && session && !session.has(name)) session.set(name, address);
+      return { address, problem };
+    });
+  };
+}
+
 function movesBetween(previous: Recipient[], current: Recipient[]): Move[] {
   const moves = new Map<string, Move>();
   current.forEach(({ name, address }, index) => {

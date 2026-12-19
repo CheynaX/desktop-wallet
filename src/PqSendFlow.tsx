@@ -19,6 +19,8 @@ import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSenten
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { checkedFee, MAX_CHANGED } from "./maxTransfer";
 import { RecipientAddress, RecipientHint, useRecipientNames, type RecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { WatchStopped } from "./WatchStopped";
@@ -559,6 +561,12 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           </div>
         </> : <div className="flow-recipients">
           <MultipleMax />
+          <RecipientImport rows={rows} limit={TRANSFER_LIMITS.maxRecipients} decimals={net.token.decimals}
+            resolve={operations?.resolveName} check={text => addressProblem(net, text)} onAdd={incoming => {
+              editing();
+              const added = incoming.map(row => ({ ...entry(), ...row }));
+              setRows(before => [...before.filter(filled), ...added]);
+            }} />
           {rows.map((row, index) => <div className="flow-recipient" key={row.id}>
             <div className="flow-recipient-heading">
               <span>Recipient {index + 1}</span>

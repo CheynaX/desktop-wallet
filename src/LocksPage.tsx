@@ -12,6 +12,8 @@ import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRel
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { resolveLocalTime, scheduleTimeMs, toLocalInput, toUtcInput, type TimeInputZone } from "./localTime";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -219,6 +221,14 @@ function TimeLockFlow(props: DataProps) {
       <button type="button" className="button button-secondary" aria-pressed={zone === "utc"} onClick={() => switchZone("utc")}>UTC</button>
     </div>
     <Note>Pick a time a few minutes ahead, after the current round ends. {zone === "utc" ? "Enter dates and times directly in UTC." : "For a repeated daylight-saving hour, choose the UTC offset or switch to UTC."} If it’s too soon, you’ll see the earliest time you can use.</Note>
+    <RecipientImport rows={rows} limit={16} decimals={asset.decimals}
+      resolve={props.operations.resolveName} check={props.operations.addressCheck} onAdd={incoming => {
+        setRows(before => {
+          const empty = before.filter(row => !filled(row));
+          const added = incoming.map((row, index) => ({ ...(empty[index] ?? before[before.length - 1]), ...row }));
+          return [...before.filter(filled), ...added];
+        });
+      }} />
     {rows.map((row, index) => {
       const suffix = rows.length > 1 ? ` ${index + 1}` : "";
       const localResolution = zone === "local" && row.when !== "" ? resolveLocalTime(row.when) : null;

@@ -11,6 +11,8 @@ import { memoTooLong } from "./shared/wallet-ops/transferSession";
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { useOperationRead } from "./useOperationRead";
 import { RecipientHint, useRecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import type { HeldAsset } from "./requestKit";
@@ -160,6 +162,20 @@ function AssetTransfer(props: OperationScreenProps & { operations: AssetOperatio
       <p className="flow-note">Fee is paid in {operations.ticker}.</p>
       <dl className="flow-facts"><div><dt>Asset id</dt><dd><code>{asset.id}</code></dd></div></dl>
       {multiple && <MultipleMax />}
+      {operations.addressCheck && <RecipientImport rows={recipients.rows} limit={TRANSFER_LIMITS.maxRecipients} decimals={asset.decimals}
+        resolve={operations.resolveName} check={operations.addressCheck} onAdd={incoming => {
+          refreshMax();
+          // The shared form batches functional updates. Keep manual rows and reuse the first empty slot.
+          let kept = recipients.rows.length;
+          for (let i = kept - 1; i >= 0; i--) {
+            if (!filled(recipients.rows[i]) && kept > 1) { recipients.remove(i); kept--; }
+          }
+          const reuse = !recipients.rows.some(filled);
+          incoming.forEach((row, index) => {
+            if (index || !reuse) recipients.add();
+            recipients.change((reuse ? 0 : kept) + index, row);
+          });
+        }} />}
       {recipients.rows.map((row, index) => {
         const suffix = multiple ? ` ${index + 1}` : "";
         const id = `${amountId}-${index}`;

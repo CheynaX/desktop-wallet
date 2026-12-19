@@ -10,6 +10,8 @@ import { assetCreateRequest, assetExitRequest, assetMetadataRequest, assetNamePr
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
 import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 
@@ -70,6 +72,9 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
     <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
+    <RecipientImport rows={rows} limit={DISTRIBUTION_MAX} decimals={/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) ? Number(form.decimals) : NaN}
+      resolve={props.operations.resolveName} check={props.operations.addressCheck}
+      onAdd={incoming => setRows(before => [...before.filter(filled), ...incoming])} />
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
       <RecipientField label={`Recipient ${index + 1} address`} names={names} index={index} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} />
