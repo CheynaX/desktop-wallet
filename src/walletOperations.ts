@@ -129,7 +129,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       platform: walletPlatform,
       profileId,
       wallet,
-      keyHandle: () => identityChecked(net) && wallet.kind === "phrase" ? pqKeyFor(wallet.id)?.handle : undefined,
+      keyHandle: signingKey,
       pin,
       balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
       // `lookup` asks the indexer for the sent transaction by its id: one request, whatever else the account has (block rewards,

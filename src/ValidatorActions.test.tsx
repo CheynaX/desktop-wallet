@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { MISSING_SIGNERS } from "./accountSigner";
 import { lockAll } from "./keys";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
@@ -14,7 +15,7 @@ afterEach(() => { cleanup(); forgetUnresolved(); });
 
 const none = { name: null, vote: [], validator: false, nonce: 0n };
 
-function screenFor(options: { identity?: object; platform?: Parameters<typeof validatorPlatform>[0]; props?: Partial<ValidatorActionsProps>; balance?: bigint } = {}) {
+function screenFor(options: { keyHandle?: () => Promise<number | undefined>; identity?: object; platform?: Parameters<typeof validatorPlatform>[0]; props?: Partial<ValidatorActionsProps>; balance?: bigint } = {}) {
   const made = validatorPlatform(options.platform);
   const balance = options.balance ?? 1_000n * ROOT;
   const operations = {
@@ -22,7 +23,7 @@ function screenFor(options: { identity?: object; platform?: Parameters<typeof va
     session: vi.fn(), balance: async () => balance,
     identity: vi.fn(async () => ({ ...none, ...options.identity })),
     validatorSession: (onSent: () => void) => new ValidatorSession({
-      platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
+      platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: options.keyHandle ?? (async () => 2), pin,
       balance: async () => balance, reader: null, onSent,
     }),
   } as unknown as ValidatorActionsProps["operations"];
@@ -86,6 +87,13 @@ test("an account that is already a validator is told so and cannot register agai
   screenFor({ identity: { name: "alder", validator: true }, status: undefined } as never);
   await screen.findByRole("button", { name: "Resign as a validator for now" });
   expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+});
+
+test("registration tells the holder which wallets to unlock before creating files", async () => {
+  const { log } = screenFor({ keyHandle: async () => { throw new Error(MISSING_SIGNERS); } });
+  await startRegistration();
+  expect((await screen.findByRole("alert")).textContent).toContain(MISSING_SIGNERS);
+  expect(log).not.toContain("id_validator_keys_save");
 });
 
 test("an account with too little ROOT cannot register and is told the amounts", async () => {
