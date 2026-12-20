@@ -56,7 +56,9 @@ test("serde_json stays at or above 1.0.157 in both Cargo.toml and Cargo.lock", (
 test.each([
   ["vite", "8.3.7"],
   ["rolldown", "1.2.18"],
-  ["undici", "7.30.1"]
+  ["undici", "7.30.1"],
+  ["vitest", "5.0.3"],
+  ["@vitest/mocker", "5.0.3"]
 ])("the lockfile keeps %s at %s or later", (name, minimum) => {
   const { packages }: { packages: Record<string, { version: string }> } = JSON.parse(read("package-lock.json"));
   const entries = Object.entries(packages).filter(([path]) => `/${path}`.endsWith(`/node_modules/${name}`));
