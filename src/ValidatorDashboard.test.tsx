@@ -7,6 +7,7 @@ import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
+import { addressFor } from "./test/addresses";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import {
   ReadQueue, readFinalizedHeight, readMissedSlots, readReliability, readRewardTiers, readRounds, readSeat, readSharing, readTerms, readValidatorRecord, readVoters,
@@ -372,6 +373,29 @@ test("voters: the count, the weights and a voter that does not count, in words",
   await screen.findByText("2 accounts vote for this validator.");
   expect(document.body.textContent).not.toContain("47.937");
   expect(document.body.textContent).not.toContain("2.35%");
+});
+
+test("voters: next and previous page through weights from heaviest to lightest", async () => {
+  const voters = Array.from({ length: 31 }, (_, i) => ({
+    address: addressFor("voter-" + i), balance: String(31 - i), weight: String(31 - i), basis_points: 10000, counts: true,
+  }));
+  const offsets: number[] = [];
+  show(reads({ voters: async (_address, offset, limit) => {
+    offsets.push(offset);
+    return readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP,
+      total_count: voters.length, voters: voters.slice(offset, offset + limit) });
+  } }));
+  open("Voters");
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+  await screen.findByText(voters[0].address);
+  expect(button("Previous").disabled).toBe(true);
+  fireEvent.click(button("Next"));
+  await screen.findByText(voters[25].address);
+  expect(screen.queryByText(voters[0].address)).toBeNull();
+  expect(button("Next").disabled).toBe(true);
+  fireEvent.click(button("Previous"));
+  await screen.findByText(voters[0].address);
+  expect(offsets).toEqual([0, 25, 0]);
 });
 
 test("voters: none yet is said in words", async () => {

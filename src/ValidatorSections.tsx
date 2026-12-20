@@ -17,11 +17,13 @@ function useHeadingFocus(page: number) {
   return heading;
 }
 
-function Pager({ page, last, onPage }: { page: number; last: number; onPage: (page: number) => void }) {
+function Pager({ page, last, onPage, chronological = true }: {
+  page: number; last: number; onPage: (page: number) => void; chronological?: boolean;
+}) {
   return <div className="flow-actions">
-    <button type="button" className="button button-ghost" disabled={page === 1} onClick={() => onPage(page - 1)}>Newer</button>
+    <button type="button" className="button button-ghost" disabled={page === 1} onClick={() => onPage(page - 1)}>{chronological ? "Newer" : "Previous"}</button>
     <span>Page {page} of {last}</span>
-    <button type="button" className="button button-ghost" disabled={page >= last} onClick={() => onPage(page + 1)}>Older</button>
+    <button type="button" className="button button-ghost" disabled={page >= last} onClick={() => onPage(page + 1)}>{chronological ? "Older" : "Next"}</button>
   </div>;
 }
 
@@ -176,7 +178,7 @@ export function VotersSection(props: SectionProps) {
         <td>{voter.counts ? "Yes" : "No: this account's balance is above the weight limit"}</td>
       </tr>)}</tbody>
     </table>}
-    {data && data.total > VOTERS_PAGE && <Pager page={page} last={Math.max(1, Math.ceil(data.total / VOTERS_PAGE))} onPage={setPage} />}
+    {data && data.total > VOTERS_PAGE && <Pager chronological={false} page={page} last={Math.max(1, Math.ceil(data.total / VOTERS_PAGE))} onPage={setPage} />}
     {data && <ReadAt stamp={data.stamp} appHeight={appHeight} calendar={calendar} />}
   </div>;
 }
