@@ -16,7 +16,7 @@ const entries = [{ validator: "alder", basisPoints: 5000 }, { validator: "balsam
 const options = {
   rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
   validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
-  identity: { vote: entries, validator: false, nonce: 1n, name: null },
+  identity: { vote: entries, canVote: true },
 };
 
 test("removing flagged picks across a filter keeps the others and respects the network minimum", async () => {
@@ -32,6 +32,60 @@ test("removing flagged picks across a filter keeps the others and respects the n
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
   expect(screen.getByText(/Select 1 more/)).toBeTruthy();
   expect(command).not.toHaveBeenCalled();
+});
+
+test.each([true, false])("review refreshes the relay vote verdict to %s without changing the selection", async offline => {
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
+  const validators = (voteOffline: boolean) => [{ ...options.validators[0], voteOffline }, options.validators[1]];
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators: validators(!offline) });
+  props.operations.votingValidators.mockResolvedValue(validators(offline));
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  const choice = screen.getByRole("checkbox", { name: /^alder/ });
+  expect(choice.getAttribute("aria-label")?.includes("Vote unavailable")).toBe(!offline);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sign and send" }).disabled).toBe(offline);
+  if (offline) {
+    expect(review.getByRole("alert").textContent).toContain("The relay would reject this vote for alder. Remove the validator or try again later.");
+  } else {
+    expect(review.queryByRole("alert")).toBeNull();
+  }
+  fireEvent.click(review.getByRole("button", { name: "View all 2 validators" }));
+  expect(review.getAllByText("5000 basis points")).toHaveLength(2);
+  expect(!!review.queryByText(/Vote unavailable/)).toBe(offline);
+  expect(review.queryByText(/No attestation/)).toBeNull();
+  expect(command.mock.calls.map(call => call[0])).not.toContain("id_draft_sign");
+});
+
+test("validator details explain an explicit relay refusal without claiming a missing attestation", async () => {
+  const { props } = testOperationScreen({});
+  props.operations.votingOptions.mockResolvedValue({
+    ...options, validators: [{ ...options.validators[0], voteOffline: true }, options.validators[1]],
+  });
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Details for alder" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("The relay would reject this vote for alder. Remove the validator or try again later.")).toBeTruthy();
+  expect(dialog.queryByText(/No recent attestation/)).toBeNull();
+});
+
+test("a relay refusal and a missing legacy attestation have separate warnings", async () => {
+  const { props } = testOperationScreen({ kind: "vote", operation: { entries } });
+  props.operations.votingOptions.mockResolvedValue(options);
+  props.operations.votingValidators.mockResolvedValue([
+    { ...options.validators[0], voteOffline: true },
+    { ...options.validators[1], noAttestation: true },
+  ]);
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  const alert = review.getByRole("alert").textContent;
+  expect(alert).toContain("The relay would reject this vote for alder.");
+  expect(alert).toContain("No recent attestation for balsam.");
 });
 
 test("review refreshes warnings without changing the draft and drops the draft on removal", async () => {
@@ -56,7 +110,9 @@ test("review refreshes warnings without changing the draft and drops the draft o
 
 test("a retry names the refused validator by address lookup and keeps earlier uncertainty", async () => {
   const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
-  props.operations.votingOptions.mockResolvedValue(options);
+  props.operations.votingOptions.mockResolvedValue({
+    ...options, validators: options.validators.map(item => ({ ...item, voteOffline: false })),
+  });
   props.operations.votingValidators.mockRejectedValue(new Error("Unavailable"));
   render(<VotePage {...props} canSign />);
   fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
@@ -152,7 +208,7 @@ test("withdrawal shows the current vote and drafts an empty replacement", async 
 
 test("a validator account sees the current vote without either signing action", async () => {
   const { props } = testOperationScreen({});
-  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { ...options.identity, validator: true } });
+  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { ...options.identity, canVote: false } });
   render(<VotePage {...props} canSign />);
   expect(await screen.findByText("Validator accounts cannot vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Vote for validators" })).toBeNull();
@@ -339,7 +395,7 @@ test("the picker says how many validators the share cap asks for, with live prog
   const wide = {
     rules: { minEntries: 1, maxEntries: 25, maxBasisPointsPerValidator: 500 },
     validators: names.map(name => ({ name, address: `address of ${name}` })),
-    identity: { vote: [], validator: false, nonce: 1n, name: null },
+    identity: { vote: [], canVote: true },
   };
   const { props } = testOperationScreen({ kind: "vote", operation: { entries: [] } });
   props.operations.votingOptions.mockResolvedValue(wide);

@@ -101,6 +101,21 @@ const SIZES: ReadonlyArray<readonly [number, number, string]> = [
   [1024, 480, "1280x600-at-125pct"],
 ];
 
+test("fresh setup preselects Testnet without offering custom addresses", async ({ page }) => {
+  await startProfile(page, "Tester", false);
+  await expect(page.getByRole("radio", { name: /^Testnet/ })).toBeChecked();
+  await expect(page.getByRole("radio", { name: /^Devnet/ })).toBeEnabled();
+  await expect(page.getByRole("radio", { name: /^Custom/ })).toHaveCount(0);
+  await expect(page.getByLabel(/^Node address/)).toHaveCount(0);
+  const mode = page.getByRole("switch", { name: "Dev mode" });
+  await mode.click();
+  await page.getByRole("radio", { name: /^Custom/ }).click();
+  await expect(page.getByLabel(/^Node address/)).toBeVisible();
+  await mode.click();
+  await expect(page.getByRole("radio", { name: /^Testnet/ })).toBeChecked();
+  await expect(page.getByLabel(/^Node address/)).toHaveCount(0);
+});
+
 test.describe("the app shell on small windows", () => {
   for (const [width, height, name] of SIZES) {
     test(`${name}: nothing scrolls but the list and the page, and the Validator and Profile items are reachable`, async ({ page }) => {

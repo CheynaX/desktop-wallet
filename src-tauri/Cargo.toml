@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-wallet"
-version = "0.2.10"
+version = "0.2.11"
 description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
@@ -17,6 +17,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
+# Resolve the same data directory as Tauri before starting the desktop app.
+dirs = "=7.0.0"
 # Check offer witnesses with the same crates already locked by the native signer.
 heartwood-crypto = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages/crypto" }
 heartwood-primitives = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages/primitives" }
@@ -32,6 +34,7 @@ tokio = { version = "=1.53.3", default-features = false, features = ["time"] }
 # The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in
 # native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,
 # see its SOURCE file), so this repository builds on its own.
+iceroot-sdk-bindings = { path = "../vendor/iceroot-sdk/crates/iceroot-sdk-bindings" }
 tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
 
 # The native confirmation shown before a saved network pin is changed (src/lib.rs, the pin check). Rust-side

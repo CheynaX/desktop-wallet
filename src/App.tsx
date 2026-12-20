@@ -46,7 +46,7 @@ import { calendarTooltip, formatCalendarDate, readCalendarMode, writeCalendarMod
 import { WalletVoteSplit } from "./WalletVoteSplit";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
-import { WalletGovernance } from "./GovernancePage";
+import { ValidatorVotingHint, WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
@@ -66,8 +66,8 @@ import { APP_VERSION } from "./appVersion";
 import { canOpenPages } from "./openPage";
 import { checkForUpdate, openDownloadsReporting, openReleaseAssetReporting, primaryInstaller, type UpdateStatus, type VerifiedRelease } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
-import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
-import type { PickedNetwork } from "./networks";
+import { accountDetails, canVote, heartwoodOf } from "./heartwoodNetwork";
+import type { PickedNetwork, SelectableNetwork } from "./networks";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
 import { askedOnLock, subscribeOnLock, useOnLock } from "./onLock";
@@ -81,6 +81,7 @@ import { AssetPage } from "./AssetPage";
 import { walletOperations } from "./walletOperations";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { WalletActionFlow } from "./WalletFlows";
+import { RecipientSession } from "./recipientNames";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import { LocalDataRecovery, OrphanKeystores } from "./LocalDataRecovery";
@@ -204,7 +205,7 @@ type AppAction =
   | WalletAction
   | LocalDataAction
   | { kind: "appearance" }
-  | { kind: "network" }
+  | { kind: "network"; choice?: SelectableNetwork }
   | { kind: "showPhrase"; wallet: WalletReference }
   | { kind: "track" }
   | { kind: "changePassword" }
@@ -1119,7 +1120,7 @@ export default function App() {
 
   if (!activeProfile && showOrphans) return <OrphanKeystores theme={profileIndex.theme} onClose={() => setShowOrphans(false)} />;
   if (!activeProfile) return creatingProfile
-    ? <Onboarding theme={profileIndex.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
+    ? <Onboarding devMode={devMode} onToggleDevMode={toggleDevMode} theme={profileIndex.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser
       key={promptEpoch}
       theme={profileIndex.theme}
@@ -1203,7 +1204,7 @@ export default function App() {
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkLabel}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{networkLabel}</small></span><ChevronDown size={15} />
     </button>
-    {networkMenu && <NetworkOptions current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} onClose={() => setNetworkMenu(false)} />}
+    {networkMenu && <NetworkOptions devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} onClose={() => setNetworkMenu(false)} />}
     <div className="sidebar-nav" data-more-above={navMore.above || undefined} data-more-below={navMore.below || undefined}>
       <nav id="wallet-navigation-items" ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
         {navSections.map(section => {
@@ -1261,7 +1262,7 @@ export default function App() {
 
   const notes = <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />;
 
-  return <div className="app-shell" data-theme={state.theme}>
+  return <RecipientSession network={net} profile={activeProfile.id}><div className="app-shell" data-theme={state.theme}>
     <WalletBackdrop backgroundId={backgroundPreview?.backgroundId ?? state.backgroundId} motion={backgroundPreview?.backgroundMotion ?? state.backgroundMotion} />
     {sidebar}
     {navHint && <span className="nav-hint" style={{ top: navHint.top, left: navHint.left }} aria-hidden="true">{navHint.label}</span>}
@@ -1338,7 +1339,7 @@ export default function App() {
             </div>
             {titles[page].sub && <p>{page === "burn" ? `Burning permanently removes ${ticker} from circulation.` : titles[page].sub}</p>}
           </div>
-          {page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}
+          {page === "overview" && <HeadingNetworkButton devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} />}
           {page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
           {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
           {page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
@@ -1347,7 +1348,7 @@ export default function App() {
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
-        {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
+        {action?.kind === "network" ? <NetworkFlow key={`${devMode}:${action.choice}`} devMode={devMode} initialChoice={action.choice} current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
           : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={activeProfile.backgroundId} backgroundMotion={activeProfile.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
           : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={(oldPw, newPw) => changeProfilePassword(activeProfile.id, oldPw, newPw)} onExit={() => setAction(null)} />
           : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { downloadProfileMetadata(activeProfile); closeLocalData(); }} onExit={closeLocalData} />
@@ -1435,7 +1436,7 @@ export default function App() {
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
-  </div>;
+  </div></RecipientSession>;
 }
 
 /** Password-gated confirmation for exporting an unencrypted JSON copy of the active profile's metadata. */
@@ -1644,11 +1645,12 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
             <button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button>
           </div>
           <div className="wallet-band-balance"><small>Available balance</small><strong>{displayBalance(selected.id)}</strong></div>
+          {canSign && net && data && account && <ValidatorVotingHint data={data} info={account.info} />}
         </div>
         <div className="wallet-band-actions">
           {canSign && readable && <button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button>}
           {readable && <button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button>}
-          {canSign && net && account && !account.info.validatorName &&
+          {canSign && net && account && canVote(account.info) &&
             <button onClick={() => onNavigate("vote")}><Vote size={16} />{account.info.vote.length ? "Change Vote" : "Start voting"}</button>}
           {readable && <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>}
           {readable && <button aria-label="More wallet actions" aria-expanded={showMore} aria-controls="wallet-actions"

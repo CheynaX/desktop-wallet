@@ -137,6 +137,18 @@ function accountName(details: Json, address: string): string | undefined {
   const name = details["name"];
   return details["address"] === address && typeof name === "string" && /^[a-z]{1,20}$/.test(name) ? name : undefined;
 }
+
+/** Permanent resignation restores voting only. The account keeps its validator name and history. */
+export function accountAllowsVoting(details: Json, address: string): boolean {
+  if (details["address"] !== address) return false;
+  const validator = details["validator"];
+  if (details["ever_validator"] === false) return validator == null && details["validator_name"] == null;
+  if (details["ever_validator"] !== true || !isRecord(validator) || validator["status"] !== "resigned_permanent") return false;
+  const name = validator["name"] ?? details["validator_name"];
+  return name == null || (typeof name === "string" && /^[a-z]{1,20}$/.test(name) &&
+    (details["name"] == null || name === details["name"]));
+}
+
 function count(value: unknown, what: string): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what);
 }
@@ -155,6 +167,11 @@ function optionalBool(value: unknown, what: string): boolean | null {
 function blockIdentifier(value: unknown, what: string): { height: number; hash: string } {
   const entry = rec(value, what);
   return { height: count(entry["index"], `${what}.index`), hash: hash(entry["hash"], `${what}.hash`) };
+}
+
+function directoryBlock(answer: Json): string {
+  const { height, hash } = blockIdentifier(answer["block_identifier"], "block_identifier");
+  return `${height}:${hash}`;
 }
 
 /** The chain as `/network/configuration` describes it. */
@@ -211,6 +228,7 @@ export type AccountState = {
   /** How the account is authenticated (`key`, or another state), and the id of its key. */
   readonly authentication: { readonly state: string; readonly keyId: string | null } | null;
   readonly everValidator: boolean | null;
+  readonly canVote: boolean;
   /** The validator vote entries reported by `/account/details`, when present. */
   readonly vote?: readonly { readonly validator: string; readonly basisPoints: number }[];
   /** The validator name when this account is a validator, or null. */
@@ -239,7 +257,10 @@ export type HistoryEntry = {
   readonly direction: "sent" | "received" | "to-self" | "other";
   /** The recipients of a transfer, with their amounts. */
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
-  /** Non-ROOT native asset metadata when this transfer moved a custom asset. */
+  /** The amount burned or the selected account's genesis allocation. Fees are separate. */
+  readonly amount?: bigint;
+  readonly resignation?: "temporary" | "permanent" | "revoke";
+  /** Non-ROOT native asset metadata for a transfer or burn. */
   readonly asset?: { readonly id: string; readonly symbol: string; readonly decimals: number };
   /**
    * Set on a block-level record, the credits the chain itself pays at the end of a block (`metadata.kind` is `block`): the
@@ -297,7 +318,7 @@ export type ValidatorEntry = {
   readonly voters: number;
   readonly softwareVersion: string | null;
 };
-export type ValidatorPage = { readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
+export type ValidatorPage = { readonly block?: string; readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
 
 const ROOT_ASSET = "0".repeat(64);
 
@@ -450,6 +471,7 @@ export class HeartwoodReader {
       exists: details["exists"] === true || metadata["exists"] === true,
       authentication: authentication ? { state: text(authentication["state"], "authentication.state"), keyId: typeof authentication["key_id"] === "string" ? authentication["key_id"] : null } : null,
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
+      canVote: accountAllowsVoting(details, address),
       vote,
       validatorName,
       ...(registeredName ? { registeredName } : {}),
@@ -531,7 +553,28 @@ export class HeartwoodReader {
         softwareVersion: typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
       };
     });
-    return { validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+    // Older relays can still supply registration data without a usable block identifier.
+    let block: string | undefined;
+    try { block = directoryBlock(answer); } catch { /* Leave seat information unavailable. */ }
+    return { block, validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+  }
+
+  /** The actual seat holders at the directory's block, including any awaiting replacement. */
+  async roundValidators(block: string): Promise<ReadonlyMap<string, string>> {
+    const answer = await this.#ask(this.target.relay, "/round/validators");
+    const rows = list(answer["validators"], "validators");
+    if (directoryBlock(answer) !== block || count(answer["seats"], "seats") !== rows.length) bad("round validators");
+    const roster = new Map<string, string>();
+    const names = new Set<string>();
+    for (const row of rows) {
+      const seat = rec(row, "validators[]");
+      const address = text(seat["address"], "address");
+      const name = text(seat["name"], "name");
+      if (!address || !name || roster.has(address) || names.has(name)) bad("round validator");
+      roster.set(address, name);
+      names.add(name);
+    }
+    return roster;
   }
 }
 
@@ -606,8 +649,18 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
   const payments = typeName === "TRANSFER"
     ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
     : [];
+  let amount: bigint | undefined;
+  if (typeName === "BURN" && body["amount"] !== undefined) amount = units(body["amount"], "burn amount");
+  if (typeName === "GENESIS_ISSUE") {
+    for (const op of operations) {
+      if (op["type"] !== "GENESIS_ISSUE" || !isRecord(op["account"]) || op["account"]["address"] !== address) continue;
+      const value = units(rec(op["amount"], "amount")["value"], "genesis amount", true);
+      if (value > 0n) amount = (amount ?? 0n) + value;
+    }
+  }
+  const kind = typeName === "VALIDATOR_RESIGN" ? body["kind"] : undefined;
   let asset: HistoryEntry["asset"] | undefined;
-  if (typeName === "TRANSFER") {
+  if (typeName === "TRANSFER" || typeName === "BURN") {
     const assetOp = operations.find(operation => operation["type"] !== "FEE" && isRecord(operation["amount"]) && isRecord(operation["amount"]["currency"]) && !isRoot(operation["amount"]["currency"]));
     const currency = assetOp && isRecord(assetOp["amount"]) && isRecord(assetOp["amount"]["currency"]) ? assetOp["amount"]["currency"] : null;
     const bodyAssetId = typeof body["asset_id"] === "string" ? body["asset_id"] : typeof body["asset"] === "string" ? body["asset"] : null;
@@ -630,6 +683,8 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
     nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
     confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
     finalized: optionalBool(transactionFinality(meta, found), "finalized"), direction, payments,
+    ...(amount !== undefined ? { amount } : {}),
+    ...(kind === "temporary" || kind === "permanent" || kind === "revoke" ? { resignation: kind } : {}),
     ...(asset ? { asset } : {}),
   };
 }

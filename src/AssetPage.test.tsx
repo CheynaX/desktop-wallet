@@ -24,6 +24,10 @@ test("the asset page displays the exact balance and reviews a multi-recipient tr
   fireEvent.change(screen.getByLabelText("Amount in GOLD for recipient 1"), { target: { value: "0.05" } });
   fireEvent.change(screen.getByLabelText("Recipient 2 address"), { target: { value: "other recipient" } });
   fireEvent.change(screen.getByLabelText("Amount in GOLD for recipient 2"), { target: { value: "1.1" } });
+  props.operations.balance.mockResolvedValueOnce(999n).mockResolvedValueOnce(1000n);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText(insufficientFee);
+  expect(screen.queryByLabelText("What you sign")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await screen.findByRole("button", { name: "Sign and send" });
   const review = within(screen.getByLabelText("What you sign"));
@@ -126,16 +130,94 @@ test("Max for an asset fills all units by id, quotes the ROOT fee separately and
   expect(await screen.findByText("12.06 GOLD sent. Network fee: 0.000000000000002 ROOT.")).toBeTruthy();
 });
 
-test("asset Max rejects a missing asset or ROOT at or below the fee and discards the draft", async () => {
+test("asset amount errors name the visible recipient, follow removal and clear after correction", async () => {
+  const { command } = await assetSend();
+  fireEvent.click(button("Add recipient"));
+  fireEvent.click(button("Add recipient"));
+  const row = screen.getByLabelText("Amount in GOLD for recipient 3");
+  fireEvent.change(row, { target: { value: "1.234" } });
+  const precision = "Enter an amount with up to 2 decimal places.";
+  expect(screen.getByText("Recipient 3: " + precision).id).toBe(row.getAttribute("aria-describedby"));
+  expect(row.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.click(button("Remove recipient 2"));
+  const moved = screen.getByLabelText("Amount in GOLD for recipient 2");
+  expect(screen.getByText("Recipient 2: " + precision)).toBeTruthy();
+  fireEvent.change(moved, { target: { value: "9".repeat(40) } });
+  expect(screen.getByText("Recipient 2: The amount is too large.")).toBeTruthy();
+  fireEvent.change(moved, { target: { value: "0" } });
+  expect(screen.getByText("Recipient 2: The amount must be more than zero.")).toBeTruthy();
+  fireEvent.change(moved, { target: { value: "1.23" } });
+  expect(screen.queryByText(/^Recipient 2:/)).toBeNull();
+  expect(moved.hasAttribute("aria-describedby")).toBe(false);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_asset_transfer")).toBe(false);
+});
+
+const insufficientFee = "You need at least the network fee in ROOT to send this asset.";
+
+test.each([999n, 1000n, 1001n])("asset Max and manual entry agree at a ROOT balance of %s", async balance => {
+  for (const useMax of [true, false]) {
+    const { operations, command } = await assetSend();
+    operations.balance.mockResolvedValue(balance);
+    if (useMax) {
+      fireEvent.click(button("Max"));
+      if (balance >= 1000n) await waitFor(() => expect(amount()).toBe("12.05"));
+    } else {
+      fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "12.05" } });
+    }
+    if (!useMax || balance >= 1000n) fireEvent.click(button("Review transaction"));
+    if (balance < 1000n) {
+      expect(await screen.findByText(insufficientFee)).toBeTruthy();
+      expect(screen.queryByLabelText("What you sign")).toBeNull();
+      expect(amount()).toBe(useMax ? "" : "12.05");
+      expect(command.mock.calls.some(([key]) => key === "id_draft_release")).toBe(true);
+    } else {
+      const facts = within(await screen.findByLabelText("What you sign"));
+      expect(facts.getByText("12.05 GOLD · 1205 base units")).toBeTruthy();
+      expect(facts.getByText("Fee").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
+    }
+    expect(command.mock.calls.some(([key]) => key === "id_draft_sign")).toBe(false);
+    cleanup();
+  }
+});
+
+test("manual asset review checks the fee again after a refusal without losing the amount", async () => {
   const { operations, command } = await assetSend();
-  operations.balance.mockResolvedValueOnce(999n).mockResolvedValueOnce(1001n).mockResolvedValueOnce(1000n);
+  operations.balance.mockResolvedValueOnce(999n).mockResolvedValueOnce(1000n);
+  fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "12.05" } });
+  fireEvent.click(button("Review transaction"));
+  await screen.findByText(insufficientFee);
+  expect(amount()).toBe("12.05");
+  fireEvent.click(button("Review transaction"));
+  await screen.findByLabelText("What you sign");
+  expect(screen.queryByText(insufficientFee)).toBeNull();
+  expect(command.mock.calls.some(([key]) => key === "id_draft_sign")).toBe(false);
+});
+
+test("a failed fee balance read releases the draft and allows a fresh review", async () => {
+  const { operations, command } = await assetSend();
+  operations.balance.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce(1000n);
+  fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "12.05" } });
+  fireEvent.click(button("Review transaction"));
+  await screen.findByRole("alert");
+  expect(screen.queryByLabelText("What you sign")).toBeNull();
+  expect(command.mock.calls.some(([key]) => key === "id_draft_release")).toBe(true);
+  expect(amount()).toBe("12.05");
+  fireEvent.click(button("Review transaction"));
+  await screen.findByLabelText("What you sign");
+  expect(operations.balance).toHaveBeenCalledTimes(2);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_sign")).toBe(false);
+});
+
+test("asset Max rejects a missing asset or ROOT below the fee and discards the draft", async () => {
+  const { operations, command } = await assetSend();
+  operations.balance.mockResolvedValueOnce(999n).mockResolvedValueOnce(1000n).mockResolvedValueOnce(999n);
   fireEvent.click(button("Max"));
-  await screen.findByText(/need more ROOT than the network fee/);
+  await screen.findByText(insufficientFee);
   expect(amount()).toBe("");
   fireEvent.click(button("Max"));
   await waitFor(() => expect(amount()).toBe("12.05"));
   fireEvent.click(button("Review transaction"));
-  await screen.findByText(/need more ROOT than the network fee/);
+  await screen.findByText(insufficientFee);
   expect(screen.queryByLabelText("What you sign")).toBeNull();
   expect(amount()).toBe("");
   expect(button("Review transaction").disabled).toBe(true);

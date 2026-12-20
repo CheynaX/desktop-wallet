@@ -52,6 +52,7 @@ export { PqError };
 const SENTENCES: Readonly<Record<string, string>> = {
   WrongPasswordOrCorrupt: "The password is wrong, or this keystore is damaged.",
   WrongPassword: "That password did not unlock this profile.",
+  VaultChanged: "The wallet data changed in another window. Lock and open this profile again.",
   VaultLocked: "This profile is locked. Unlock it to continue.",
   ProfileNotFound: "That profile was not found.",
   ProfileExists: "A profile with this ID already exists.",
@@ -79,7 +80,9 @@ export function toPqError(reason: unknown, phase: Phase = "read"): PqError {
   if (typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string") {
     const message = "message" in reason && typeof reason.message === "string" ? reason.message : "";
     const details = "details" in reason && typeof reason.details === "object" && reason.details !== null ? reason.details as Details : {};
-    const sentence = reason.code === "TooManyAttempts" ? (message || "Too many wrong password attempts. Try again in a moment.") : (SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that."));
+    const sentence = reason.code === "TooManyAttempts" ? (message || "Too many wrong password attempts. Try again in a moment.")
+      : reason.code === "WrongPassword" && message === "That password did not open this wallet." ? message
+      : SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that.");
     return new PqError(reason.code, sentence, details);
   }
   return new PqError("Unavailable", reason instanceof Error && reason.message ? reason.message : "The wallet could not do that.");

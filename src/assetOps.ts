@@ -5,6 +5,8 @@
 // stay on the desktop wallet.
 
 import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
+import { safe } from './shared/wallet-ops/copy';
+import { PqError } from './shared/wallet-ops/errors';
 import { assetUnits, exactAmount } from './shared/wallet-ops/pqOperations';
 import type { OperationReview, ReviewRow } from './shared/wallet-ops/pqOperations';
 import { readDraft } from './shared/wallet-ops/pqSend';
@@ -12,8 +14,8 @@ import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
 import { sentenceFor } from './pqSentences';
-import { readAssetInfo, readLock } from './chainReads';
-import type { AssetRelease } from './chainReads';
+import { readAccountRecord, readAssetInfo, readLock } from './chainReads';
+import type { AccountRecord, AssetRelease } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
 import type { GuardedRequest, Spend } from './requestGuards';
@@ -35,10 +37,24 @@ const isId = (value: string) => /^[0-9a-f]{64}$/.test(value);
 const operationOf = (preview: TransactionPreview): Operation => (preview.operation !== null && typeof preview.operation === 'object' ? preview.operation as Operation : {});
 
 /** The base units of an asset amount the holder typed, never zero. */
-export function positiveUnits(text: string, asset: AssetRef, what = 'the amount'): string {
+export function positiveUnits(text: string, asset: Pick<AssetRef, 'decimals'>, what = 'the amount'): string {
   const units = assetUnits(text.trim(), asset.decimals);
   if (BigInt(units) === 0n) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} must be more than zero.`);
   return units;
+}
+
+/** Keep the visible form position even when earlier rows are empty. */
+export function recipientAmount(text: string, decimals: number, index: number) {
+  try {
+    return { units: positiveUnits(text, { decimals }), problem: null };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return { units: null, problem: `Recipient ${index + 1}: ${error.message}` };
+  }
+}
+
+export function assetDecimals(text: string): number {
+  return /^(0|[1-9][0-9]?)$/.test(text.trim()) && Number(text) <= 18 ? Number(text) : NaN;
 }
 
 /** Whether a read failed because the node says the lock does not exist (matched by shape: the shared reader and the app's own reader each have a `ChainError`). */
@@ -158,23 +174,35 @@ export function metadataUnchangedProblem(current: { readonly uri: string; readon
   return current.uri === uri.trim() && current.contentHash.toLowerCase() === hash.trim().toLowerCase() ? METADATA_UNCHANGED : null;
 }
 
+export function assetNameProblem(value: string): string | null {
+  const bytes = new TextEncoder().encode(value.trim()).length;
+  return bytes >= 1 && bytes <= 32 ? null : 'Enter a name of 1 to 32 UTF-8 bytes.';
+}
+
+export function assetSymbolProblem(value: string): string | null {
+  return /^[A-Z0-9]{1,12}$/.test(value) ? null : 'Use 1 to 12 uppercase letters (A-Z) or digits (0-9).';
+}
+
 /** A new native asset whose authority is this account; listed recipients receive their amounts at issuance and the creator receives the remainder plus any explicit self-allocation. */
 export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const name = form.name.trim();
-  const symbol = form.symbol.trim();
-  if (name === '' || new TextEncoder().encode(name).length > 32) throw new Error('Enter a name of 1 to 32 characters.');
-  if (symbol === '') throw new Error('Enter a symbol, such as GOLD.');
-  if (!/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) || Number(form.decimals) > 18) throw new Error('Decimals is a whole number from 0 to 18.');
-  const decimals = Number(form.decimals);
+  const symbol = form.symbol;
+  const fieldProblem = assetNameProblem(name) ?? assetSymbolProblem(symbol);
+  if (fieldProblem) throw new Error(fieldProblem);
+  const decimals = assetDecimals(form.decimals);
+  if (!Number.isInteger(decimals)) throw new Error('Decimals is a whole number from 0 to 18.');
   const asset: AssetRef = { id: '', symbol, decimals };
   const supply = positiveUnits(form.supply, asset, 'the supply');
   const problem = metadataProblem(form.metadataUri, form.metadataHash);
   if (problem) throw new Error(problem);
-  const distribution = form.distribution.filter(row => row.recipient.trim() !== '' || row.amount.trim() !== '').map((row, index) => {
+  const distribution = form.distribution.flatMap((row, index) => {
+    if (!row.recipient.trim() && !row.amount.trim()) return [];
     const address = row.recipient.trim();
     const why = addressCheck(address);
     if (why) throw new Error(`Recipient ${index + 1}: ${why}`);
-    return { address, amount: positiveUnits(row.amount, asset, `the amount of recipient ${index + 1}`) };
+    const parsed = recipientAmount(row.amount, decimals, index);
+    if (parsed.units === null) throw new Error(parsed.problem);
+    return [{ address, amount: parsed.units }];
   });
   if (distribution.length > DISTRIBUTION_MAX) throw new Error(`An asset can start with at most ${DISTRIBUTION_MAX} recipients.`);
   if (new Set(distribution.map(entry => lower(entry.address))).size !== distribution.length) throw new Error('Each recipient can appear once. Add their amounts together.');
@@ -341,7 +369,20 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
       after: ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true, note: 'The recipient claims with this id.' })),
     };
   }, async (link, key) => {
-    await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
+    try {
+      await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
+    } catch (error) {
+      if (!(error instanceof PqError) || error.code !== 'BuildRefused' || error.details['problem'] !== 'time-lock-entry-below-minimum') throw error;
+      const { amount, minimum } = error.details;
+      if (typeof minimum !== 'string' || !/^[1-9][0-9]{0,38}$/.test(minimum)) throw error;
+      const limit = BigInt(minimum);
+      if (limit >= 1n << 128n) throw error;
+      // The plugin checks entries in order. Only name a row when the refused amount agrees.
+      const index = wire.findIndex(entry => BigInt(entry.amount) < limit);
+      if (index < 0 || wire[index]!.amount !== amount) throw error;
+      const message = `Recipient ${index + 1}: Enter at least ${exactAmount(limit, asset.decimals)} ${safe(asset.symbol)}.`;
+      throw new PqError(error.code, message, error.details);
+    }
   }, { spends: [{ asset, amount: sum }] });
 }
 
@@ -365,7 +406,8 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
 
 // ---- hash locks ------------------------------------------------------------------------------------------
 
-export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
+export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string,
+  addressCheck: (text: string) => string | null, onEarliest?: (block: bigint) => void): GuardedRequest {
   const to = recipient.trim();
   const problem = addressCheck(to);
   if (problem) throw new Error(problem);
@@ -387,7 +429,17 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
       after: [{ label: 'Lock id', value: id, mono: true, note: 'The recipient claims with this id and the secret.' }],
     };
   }, async (link, key) => {
-    await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
+    try {
+      await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
+    } catch (error) {
+      if (!(error instanceof PqError) || error.code !== 'BuildRefused' || error.details['problem'] !== 'htlc-expiry-too-soon') throw error;
+      const { expiry, earliest } = error.details;
+      if (expiry !== expiryHeight || typeof earliest !== 'string' || !/^[1-9][0-9]{0,9}$/.test(earliest)) throw error;
+      const block = Number(earliest);
+      if (block <= expiryHeight || block > 0xffff_ffff) throw error;
+      onEarliest?.(BigInt(block));
+      throw new PqError(error.code, `Enter block ${block.toLocaleString('en')} or later.`, error.details);
+    }
   }, { spends: [{ asset, amount: BigInt(amount) }] });
 }
 
@@ -523,20 +575,32 @@ export function keyRotateRequest(platform: WalletPlatform, target: 'account' | '
   });
 }
 
+/** The first transaction carries the wallet's own key. After a replacement the address stays the same. */
+export function isAccountKey(account: AccountRecord, address: string, keyId?: string): boolean {
+  const auth = account.authentication;
+  return (auth.state === 'none' && account.address === address)
+    || (keyId !== undefined && (keyId === auth.keyId || keyId === auth.secondKeyId));
+}
+
 export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): GuardedRequest {
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
   if (new Set(members.map(member => member.publicKey)).size !== members.length) throw new Error('Each member must be a different key.');
+  let account: AccountRecord | undefined;
   return build(platform, 'id_draft_multisig_register', { threshold, members: JSON.stringify(members.map(member => member.publicKey)) }, memo, 'multisig-register', (op) => {
     const ids = Array.isArray(op['members']) ? op['members'] as unknown[] : [];
     need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length && ids.every(id => typeof id === 'string' && isId(id)));
+    const current = account;
+    if (current && members.some((member, index) => isAccountKey(current, member.address, ids[index] as string))) {
+      throw new PreSignRefusal('A member already holds a key of this account. Choose a different member and review again.');
+    }
     return {
       title: `Make this account ${threshold} of ${members.length}`, rootDebit: 0n,
       rows: [{ label: 'Signatures needed', value: `${threshold} of ${members.length}` },
         ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${ids[index] as string}` })),
         { label: 'What it means', value: `From the next block on, this account is signed by ${threshold} of these ${members.length} keys together. If fewer than ${threshold} of the keys are kept, the funds in this account can never be moved. Keep every member wallet and its recovery words.` }],
     };
-  });
+  }, undefined, { precheck: async (reader, address) => { account = await readAccountRecord(reader, address); } });
 }
 
 // ---- the validator's own transactions (desktop only) -----------------------------------------------------

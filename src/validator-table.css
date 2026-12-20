@@ -40,7 +40,8 @@
   min-height: clamp(56px, 7.6vh, 68px);
 }
 .vt-tabs, .vt-search-tools, .vt-actions { display: flex; align-items: center; gap: 10px; }
-.vt-tabs { align-self: stretch; gap: clamp(12px, 1.8vw, 26px); color: var(--muted); font-weight: 600; }
+.vt-tabs { align-self: stretch; flex-wrap: wrap; gap: 0 clamp(12px, 1.8vw, 26px); color: var(--muted); font-weight: 600; }
+.vt-tabs button:disabled { color: var(--muted); cursor: not-allowed; }
 .vt-tabs button { min-height: 48px; align-self: stretch; display: flex; align-items: center; gap: 8px; }
 .vt-card .vt-tabs button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .vt-tabs small { font-size: 11px; background: var(--surface-hover); border-radius: 6px; padding: 2px 7px; }

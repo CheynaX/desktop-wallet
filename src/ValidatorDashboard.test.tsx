@@ -7,6 +7,7 @@ import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
+import { addressFor } from "./test/addresses";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import {
   ReadQueue, readFinalizedHeight, readMissedSlots, readReliability, readRewardTiers, readRounds, readSeat, readSharing, readTerms, readValidatorRecord, readVoters,
@@ -374,6 +375,29 @@ test("voters: the count, the weights and a voter that does not count, in words",
   expect(document.body.textContent).not.toContain("2.35%");
 });
 
+test("voters: next and previous page through weights from heaviest to lightest", async () => {
+  const voters = Array.from({ length: 31 }, (_, i) => ({
+    address: addressFor("voter-" + i), balance: String(31 - i), weight: String(31 - i), basis_points: 10000, counts: true,
+  }));
+  const offsets: number[] = [];
+  show(reads({ voters: async (_address, offset, limit) => {
+    offsets.push(offset);
+    return readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP,
+      total_count: voters.length, voters: voters.slice(offset, offset + limit) });
+  } }));
+  open("Voters");
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+  await screen.findByText(voters[0].address);
+  expect(button("Previous").disabled).toBe(true);
+  fireEvent.click(button("Next"));
+  await screen.findByText(voters[25].address);
+  expect(screen.queryByText(voters[0].address)).toBeNull();
+  expect(button("Next").disabled).toBe(true);
+  fireEvent.click(button("Previous"));
+  await screen.findByText(voters[0].address);
+  expect(offsets).toEqual([0, 25, 0]);
+});
+
 test("voters: none yet is said in words", async () => {
   show(reads({ voters: async () => readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 0, voters: [] }) }));
   open("Voters");
@@ -446,6 +470,25 @@ test("sharing: a declaration that never takes force is marked, not shown with an
   expect(rows[0]![4]).toBe("Never in force: replaced by the declaration at height 33850");
   expect(rows[1]![4]).toBe("2026-12-16 18:00:00 UTC");
   expect(table.textContent).not.toContain("2026-12-18");
+});
+
+test("sharing: running interval retains the weekly payout after a daily declaration takes effect", async () => {
+  const week = declaration(30, 2000, 7, "Weekly sample", Date.UTC(2026, 11, 4, 18));
+  const daily = declaration(40, 1500, 1, "Daily sample", Date.UTC(2026, 11, 7, 18));
+  show(reads({ terms: async () => termsAnswer(daily, [week, daily]) }));
+  open("Sharing");
+  const running = within(await screen.findByRole("region", { name: "Running interval" }));
+  expect(running.getByText("Weekly sample")).toBeTruthy();
+  expect(running.getByText("20%")).toBeTruthy();
+  expect(running.getByText("Weekly")).toBeTruthy();
+  expect(running.getByText(/2026-12-04 18:00:00 UTC/)).toBeTruthy();
+  expect(running.getByText(/2026-12-11 18:00:00 UTC/)).toBeTruthy();
+  const current = within(screen.getByRole("region", { name: "Current declaration" }));
+  expect(current.getByText("Daily sample")).toBeTruthy();
+  expect(current.getByText("15% shared with voters")).toBeTruthy();
+  expect(current.getByText("Daily")).toBeTruthy();
+  expect(await screen.findByText(/Nothing measured yet/)).toBeTruthy();
+  expect(screen.queryByRole("table", { name: "Sharing intervals, newest first" })).toBeNull();
 });
 
 test("sharing: each interval shows its own share, length and payout address, and a settling one paid from another address says so", async () => {

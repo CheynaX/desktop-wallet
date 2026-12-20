@@ -1732,11 +1732,13 @@ dependencies = [
 
 [[package]]
 name = "iceroot-wallet"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
+ "dirs",
  "gio",
  "heartwood-crypto",
  "heartwood-primitives",
+ "iceroot-sdk-bindings",
  "opener",
  "reqwest 0.12.28",
  "rfd",

@@ -10,11 +10,22 @@ const form = { name: "alder", heldName: null, passphrase: "correct horse battery
 function open(platformOptions: Parameters<typeof validatorPlatform>[0] = {}, deps: Partial<ValidatorDeps> = {}) {
   const made = validatorPlatform(platformOptions);
   const session = new ValidatorSession({
-    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
+    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: async () => 2, pin,
     balance: async () => 1_000n * ROOT, reader: null, ...deps,
   });
   return { ...made, session };
 }
+
+test("closing during account signer selection stops registration before opening a link", async () => {
+  let finish!: (key: number) => void;
+  const key = new Promise<number>(resolve => { finish = resolve; });
+  const { session, log } = open({}, { keyHandle: () => key });
+  const preparing = session.prepareRegistration(form);
+  await session.close();
+  finish(5);
+  await preparing;
+  expect(log).toEqual([]);
+});
 
 describe("registration", () => {
   test("the review names the keys and the money and writes nothing to disk", async () => {
@@ -277,7 +288,7 @@ describe("registration", () => {
   });
 
   test("a locked wallet cannot prepare", async () => {
-    const { session, log } = open({}, { keyHandle: () => undefined });
+    const { session, log } = open({}, { keyHandle: async () => undefined });
     await session.prepareRegistration(form);
     expect(session.view.error).toMatch(/locked/);
     expect(log).not.toContain("id_validator_keys_new");
@@ -322,6 +333,16 @@ describe("resignation", () => {
     await session.confirm("temporary");
     expect(session.view.error).toContain("Review the resignation again");
     expect(session.view.error).not.toMatch(/transfer/);
+  });
+
+  test("a refused revoke explains how to restore the missing attestation", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
+    await session.prepareResignation("revoke");
+    await session.confirm("revoke");
+    expect(session.view.error).toBe("The relay has not received your validator’s attestation. Run the forger and try again later. Nothing was sent.");
+    expect(session.view.kept).toBe(false);
+    await session.prepareResignation("revoke");
+    expect(session.view.stage).toBe("review");
   });
 
   test("the node's refusals are worded", async () => {
@@ -406,6 +427,17 @@ describe("an earlier send that got no answer", () => {
     await session.confirm("temporary");
     expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
     expect(session.view.unknown).toBe(true);
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
+    expect(session.view.error).not.toContain("Nothing was sent");
+  });
+
+  test("an offline revoke does not erase uncertainty about an earlier send", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
+    await session.prepareResignation("revoke");
+    await session.confirm("revoke");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.error).toContain("Run the forger");
     expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
     expect(session.view.error).not.toContain("Nothing was sent");
   });

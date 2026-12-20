@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { PqError } from "./shared/wallet-ops/errors";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
   CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
@@ -60,6 +61,41 @@ test("an exit needs a destination, never takes ROOT, and shows the destination a
   expect(() => assetExitRequest(platform, ROOT_REF, "5", "x")).toThrow(/ROOT cannot leave/);
   const shown = await review(assetExitRequest(platform, GLD, "5", "0xdead on elsewhere"));
   expect(JSON.stringify(shown.rows)).toContain("0xdead on elsewhere");
+});
+
+const assetFields = { name: "Silver", symbol: "SLV", decimals: "2", supply: "1", metadataUri: "", metadataHash: "", distribution: [] };
+
+test.each([
+  ["bad-address", "1", "That address is not valid."],
+  [FIRST, "1.234", "Enter an amount with up to 2 decimal places."],
+  [FIRST, "0", "The amount must be more than zero."],
+  [FIRST, "9".repeat(40), "The amount is too large."],
+])("distribution errors preserve the visible row after a blank entry (%#)", (recipient, amount, message) => {
+  const { platform, asked } = plugin({});
+  const distribution = [{ recipient: " ", amount: "" }, { recipient, amount }];
+  expect(() => assetCreateRequest(platform, { ...assetFields, distribution }, "", okAddress))
+    .toThrow("Recipient 2: " + message);
+  expect(asked).toHaveLength(0);
+});
+
+test.each(["", " ", "gold", "GO-LD", "G\u00d6LD", "A B", " GOLD", "GOLD ", "ABCDEFGHIJKLM"])("asset creation rejects symbol %j before drafting", symbol => {
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { ...assetFields, symbol }, "", okAddress)).toThrow(/1 to 12.*A-Z.*0-9/);
+  expect(asked).toHaveLength(0);
+});
+
+test.each(["", "   ", "A".repeat(33), "\u00e9".repeat(17), "\u00e9".repeat(16) + "A"])("asset creation rejects an invalid UTF-8 byte count for %j", name => {
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { ...assetFields, name }, "", okAddress)).toThrow(/1 to 32 UTF-8 bytes/);
+  expect(asked).toHaveLength(0);
+});
+
+test.each([["A", "0"], ["A".repeat(32), "A0123456789Z"], ["\u00e9".repeat(16), "GOLD9"]])("asset creation preserves valid fields %s and %s", async (name, symbol) => {
+  const operation = { name, symbol, decimals: 2, supply: "100", metadata: null, distribution: [], creatorRemainder: "100" };
+  const { platform, asked } = plugin({ kind: "asset-create", operation }, { createdAsset: "cc".repeat(32) });
+  const shown = await review(assetCreateRequest(platform, { ...assetFields, name, symbol }, "", okAddress));
+  expect(JSON.parse(asked.find(call => call.name === "id_draft_asset_create")!.args["spec"] as string)).toMatchObject({ name, symbol });
+  expect(shown.title).toContain(symbol);
 });
 
 test("an asset is made from what was typed and refused when the preview differs", async () => {
@@ -192,6 +228,53 @@ test("the four authority steps are four different transactions", async () => {
     expect(shown.title).toContain("GLD");
   }
   expect(() => authorityRequest(plugin({}).platform, "propose", GLD, "nonsense", "", okAddress)).toThrow();
+});
+
+function refusingLock(details: Record<string, unknown>) {
+  const commands: string[] = [];
+  const error = new PqError("BuildRefused", "The transfer could not be put together.", details);
+  const platform: WalletPlatform = {
+    lockSettled: async () => undefined,
+    command: async name => { commands.push(name); throw error; },
+  };
+  return { platform, commands, error };
+}
+
+test.each([
+  [GLD, "0.5", "50", "100", "1 GLD"],
+  [{ ...ROOT_REF, symbol: "tROOT" }, "0.5", "500000000000000000", "1000000000000000000", "1 tROOT"],
+  [{ ...GLD, decimals: 0 }, "1", "1", "2", "2 GLD"],
+] as const)("time lock refusal identifies the affected recipient and asset (%#)", async (asset, amount, units, minimum, expected) => {
+  const { platform, commands } = refusingLock({ problem: "time-lock-entry-below-minimum", amount: units, minimum });
+  const entries = ["3", amount, amount].map(value => ({ recipient: FIRST, amount: value, unlockSlot: 99 }));
+  await expect(review(timeLockTransferRequest(platform, asset, entries, "", undefined, okAddress)))
+    .rejects.toThrow("Recipient 2: Enter at least " + expected + ".");
+  expect(commands).toEqual(["id_check_time_lock_minimum"]);
+});
+
+test("hash lock refusal uses the fresh minimum from the plugin before drafting", async () => {
+  const { platform, commands } = refusingLock({ problem: "htlc-expiry-too-soon", expiry: 941, earliest: "948" });
+  const observed: bigint[] = [];
+  const request = htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 941, "", okAddress, block => observed.push(block));
+  await expect(review(request)).rejects.toThrow("Enter block 948 or later.");
+  expect(observed).toEqual([948n]);
+  expect(commands).toEqual(["id_check_htlc_expiry"]);
+});
+
+test.each([
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "unknown" },
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "940" },
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "4294967296" },
+  { problem: "other" },
+])("hash lock refusal preserves unverified errors (%#)", async details => {
+  const { platform, error } = refusingLock(details);
+  await expect(review(htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 940, "", okAddress))).rejects.toBe(error);
+});
+
+test("time lock refusal never guesses a recipient from inconsistent details", async () => {
+  const { platform, error } = refusingLock({ problem: "time-lock-entry-below-minimum", amount: "1", minimum: "100" });
+  const entries = [{ recipient: FIRST, amount: "0.5", unlockSlot: 99 }];
+  await expect(review(timeLockTransferRequest(platform, GLD, entries, "", undefined, okAddress))).rejects.toBe(error);
 });
 
 test("time locks count their slots from the epoch and refuse a past or empty entry", async () => {

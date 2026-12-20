@@ -1,13 +1,15 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
+import { requireNoPending } from "./chainReads";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import type { FillMax } from "./MaxAmount";
 import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
-import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import type { TransferEntry } from "./pqSend";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, needsDifferentMember } from "./pqSentences";
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
@@ -44,12 +46,13 @@ export type OperationScreenProps = {
  * page builds the request from what was typed (`make` throws the sentence that names the wrong field), and `key` is
  * the one text of everything typed, so that a preview is signed only for the form it was made from.
  */
-export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: () => DraftRequest };
+export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => DraftRequest };
 
 type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
   children: ReactNode | ((onMax: FillMax, busy: boolean) => ReactNode);
   assetMax?: AssetMax;
+  assetFeeCheck?: (fee: bigint) => Promise<void>;
   recipientNames?: RecipientNames;
   /** The wallet's balance of the network's coin in base units, when the page read it: the review then states the balance after the fee and the debit. */
   balance?: bigint | null;
@@ -120,7 +123,7 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, assetMax, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -174,6 +177,18 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     }
   }
 
+  async function checkHolder(reviewedNonce?: string) {
+    setCheckingNames(true);
+    const record = await operations.accountNonces();
+    if (signal.aborted) return;
+    operations.requireIdentity();
+    requireNoPending(record, "Give the permission");
+    if (reviewedNonce !== undefined && record.nonce.toString() !== reviewedNonce) {
+      throw new Error("The holder’s account changed. Review the permission again.");
+    }
+    setCheckingNames(false);
+  }
+
   async function prepare(fillMax = false) {
     if (starting.current || busy || (!ready && !fillMax)) return;
     if (fillMax && (!assetMax || form.kind !== "asset-transfer")) return;
@@ -207,8 +222,13 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setLegacyPasswordNeeded(false);
       }
       if (signal.aborted) return;
+      if (permission) {
+        await checkHolder();
+        if (signal.aborted) return;
+      }
       let draftForm = form;
-      if (form.kind === "asset-transfer" && recipientNames && !fillMax) {
+      let requestEntries: readonly TransferEntry[] = [];
+      if (recipientNames && !fillMax) {
         setCheckingNames(true);
         const entries = await recipientNames.prepare(() => !signal.aborted);
         if (signal.aborted) return;
@@ -217,15 +237,18 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
           return;
         }
         operations.requireIdentity();
-        draftForm = { ...form, entries };
+        if (form.kind === "asset-transfer") draftForm = { ...form, entries };
+        else requestEntries = entries;
         setCheckingNames(false);
       }
       if (draftForm.kind === "asset-transfer" && assetMax && (fillMax || assetMax.quote)) {
         setCheckingMax(true);
         const notice = await prepareAssetMax(draftForm, session, assetMax, fillMax, signal);
         if (!signal.aborted) setMessage(notice);
+      } else if (draftForm.kind === "request") {
+        await session.prepareRequest(draftForm.key, draftForm.make(requestEntries));
       } else {
-        await (draftForm.kind === "request" ? session.prepareRequest(draftForm.key, draftForm.make()) : session.prepareOperation(draftForm));
+        await session.prepareOperation(draftForm, draftForm.kind === "asset-transfer" ? assetFeeCheck : undefined);
       }
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
@@ -241,6 +264,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     setMessage("");
     try {
       operations.requireIdentity();
+      if (view.review?.kind === "permission") {
+        await checkHolder(view.review.preview.holderNonce);
+        if (signal.aborted) return;
+      }
       if (!view.kept && recipientNames) {
         setCheckingNames(true);
         const unchanged = await recipientNames.verify(() => !signal.aborted);
@@ -255,6 +282,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       if (view.kept) void session.resend();
       else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
+      if (signal.aborted) return;
       askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
@@ -294,7 +322,9 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
       {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
-      {view.kept
+      {view.kept && !view.unknown && view.review.kind === "transaction" && view.review.preview.kind === "multisig-register" && needsDifferentMember(view.error)
+        ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>Edit members</button></div>
+        : view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || lookAlikeOpen || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
@@ -319,7 +349,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? "Checking registered names…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;
@@ -345,6 +375,15 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
   const ticker = nativeTicker(review.preview);
   const isNonRootAsset = Boolean(amount && !amount.native);
+  // Drafts can sort distributions. Bind each label to its verified full address, consuming repeated outputs in order.
+  const labels = new Map<string, string[]>();
+  for (const row of recipients ?? []) {
+    if (!row.address) continue;
+    const key = row.address.toLowerCase();
+    const names = labels.get(key) ?? [];
+    names.push(row.name);
+    labels.set(key, names);
+  }
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>
@@ -354,10 +393,8 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
         <div><dt>Transaction id</dt><dd><code>{transaction.preview.id}</code></dd></div>
         <div><dt>From</dt><dd><code>{safeText(transaction.preview.sender)}</code></dd></div>
       </>}
-      {rows.map((row, index) => {
-        // Asset transfers start with the asset id, then one row per preview output in order.
-        const recipient = recipients?.[index - 1];
-        const name = recipient?.address === row.value ? recipient.name : undefined;
+      {rows.map(row => {
+        const name = row.mono ? labels.get(row.value.toLowerCase())?.shift() : undefined;
         return <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono
           ? <RecipientAddress name={name} address={safeText(row.value)} /> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>;
       })}

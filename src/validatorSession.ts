@@ -46,12 +46,14 @@ export type ValidatorReview = {
   readonly ticker: string;
 };
 
+type RegistrationFiles = SavedKeyFiles & { readonly nodeId: string };
+
 export type ValidatorView = {
   readonly stage: "details" | "review" | "sent";
   readonly review: ValidatorReview | null;
   readonly sent: { readonly id: string; readonly address: string } | null;
   /** After a registration: where its key files are (they were checked before the send). */
-  readonly files: SavedKeyFiles | null;
+  readonly files: RegistrationFiles | null;
   /** The chain's own network id (lower case, as the node's `--network` names it) the transaction was sent to; null before a send. */
   readonly network: string | null;
   readonly txState: TxState;
@@ -70,7 +72,7 @@ export type ValidatorDeps = {
   readonly platform: WalletPlatform;
   readonly profileId: string;
   readonly wallet: { readonly address: string };
-  readonly keyHandle: () => number | undefined;
+  readonly keyHandle: () => Promise<number | undefined>;
   readonly pin: TrustedChain | null;
   /** The account's ROOT balance, read fresh from the node. */
   readonly balance: () => Promise<bigint>;
@@ -97,7 +99,7 @@ export class ValidatorSession {
   #listeners = new Set<() => void>();
   #link: PqLink | null = null;
   #keys: ValidatorKeys | null = null;
-  #saved: SavedKeyFiles | null = null;
+  #saved: RegistrationFiles | null = null;
   #signed: number | null = null;
   #pending: Pending | null = null;
   #working = false;
@@ -154,7 +156,8 @@ export class ValidatorSession {
   async #context() {
     const { pin } = this.#deps;
     if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
-    const key = this.#deps.keyHandle();
+    const key = await this.#deps.keyHandle();
+    if (this.#closed) throw new Error("closed");
     if (key === undefined) throw new PqError("KeyReleased", "The wallet is locked. Enter its password again.");
     if (!this.#link) {
       const opened = await openLink(this.#deps.platform, this.#deps.profileId);
@@ -259,7 +262,7 @@ export class ValidatorSession {
   }
 
   #words(reason: unknown, fallback: string, operation: "register" | ResignKind): string {
-    const code = validatorRefusal(reason);
+    const code = validatorRefusal(reason, operation);
     if (code) { this.#set({ refusal: code }); return refusalSentence(code, operation, this.#ticker); }
     return keyFileText(reason) ?? pqErrorText(reason, fallback, this.#ticker);
   }
@@ -290,8 +293,11 @@ export class ValidatorSession {
         if (!keys) { await this.#dropReview(review); this.#set({ error: "The keys are gone, so nothing was signed. Review again." }); return; }
         if (!this.#saved) {
           this.#set({ status: "Saving and checking the key files…" });
-          try { this.#saved = await saveValidatorKeys(this.#deps.platform, keys); this.#set({ files: this.#saved }); }
-          catch (reason) {
+          try {
+            const files = await saveValidatorKeys(this.#deps.platform, keys);
+            this.#saved = { ...files, nodeId: keys.nodeId };
+            this.#set({ files: this.#saved });
+          } catch (reason) {
             // Nothing is signed. The plugin removed what it wrote; the keys are wiped so the next try makes new ones.
             await this.#dropReview(review);
             this.#keys = null;
@@ -340,7 +346,7 @@ export class ValidatorSession {
       this.#signed = null;
       await done();
     } catch (reason) {
-      const refusal = validatorRefusal(reason);
+      const refusal = validatorRefusal(reason, from.operation);
       const unanswered = sendOutcomeUnknown(reason);
       // A try that got an answer (a refusal that is final for this transaction) leaves the send the wallet was tracking where it is.
       if (!sendWasAdmitted(reason) && !unanswered && unresolvedSend(address, this.#deps.pin) === id) {

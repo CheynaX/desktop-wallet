@@ -46,6 +46,8 @@ export type WalletData = {
   readonly unreadable: readonly { readonly ref: WalletRef; readonly problem: string }[];
   /** Every registered validator, in rank order. */
   readonly validators: readonly ValidatorInfo[];
+  /** Present only when all pages form a complete snapshot at one block. */
+  readonly directoryBlock?: string;
   /** The node's last block when the data was read. */
   readonly height: bigint;
 };
@@ -87,8 +89,8 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
   const wallets = await readingWallets;
   const [first] = await firstPage;
   if (first.status === "rejected") throw first.reason;
-  const validators = await readDirectory(net, first.value);
-  return { wallets, unreadable, validators, height };
+  const directory = await readDirectory(net, first.value);
+  return { wallets, unreadable, ...directory, height };
 }
 
 /** The page size of the directory read: the node API's largest, as the SDK's own reader asks. */
@@ -108,15 +110,21 @@ async function directoryPage(net: Network, page: number): Promise<Page<Validator
  * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
  * so at most 2,001 pages are asked for.
  */
-async function readDirectory(net: Network, first: Page<ValidatorInfo>): Promise<ValidatorInfo[]> {
+async function readDirectory(net: Network, first: Page<ValidatorInfo>) {
+  let directoryBlock = first.block;
   const byName = new Map<string, ValidatorInfo>();
   for (let page = 1; ; page += 1) {
     const listing = page === 1 ? first : await directoryPage(net, page);
     if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
+    if (listing.block !== first.block || listing.total !== first.total || listing.totalIsEstimate) directoryBlock = undefined;
     const before = byName.size;
     for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);
     if (byName.size > MAX_DIRECTORY) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
-    if (!listing.hasNext || byName.size === before) return [...byName.values()];
+    if (byName.size - before !== listing.items.length) directoryBlock = undefined;
+    if (!listing.hasNext || byName.size === before) {
+      if (listing.hasNext || BigInt(byName.size) !== first.total) directoryBlock = undefined;
+      return { validators: [...byName.values()], directoryBlock };
+    }
   }
 }
 
