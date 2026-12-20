@@ -5,6 +5,7 @@ import { MISSING_SIGNERS } from "./accountSigner";
 import { lockAll } from "./keys";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
+import { testOperationScreen } from "./test/operationScreen";
 import { wslDriveMount } from "./validatorOps";
 import { ValidatorSession } from "./validatorSession";
 import { PqError } from "./pqKeys";
@@ -399,6 +400,26 @@ test("the node's refusal of an early revoke is worded", async () => {
 // ---- the key change is off for now -------------------------------------------------------------------------
 
 const accountOperations = {} as unknown as NonNullable<ValidatorActionsProps["account"]>;
+
+test("permanent resignation still allows a reward share declaration", async () => {
+  const account = {
+    ...testOperationScreen({ kind: "share-declare" }).props.operations,
+    wallet: () => ({ address: FUNDED_ADDRESS }), addressCheck: () => null,
+    read: async () => null, pin: () => null,
+  } as unknown as NonNullable<ValidatorActionsProps["account"]>;
+  const { log } = screenFor({ identity: asValidator, props: { status: "resigned-permanent", account } });
+  await screen.findByText("Permanent resignation cannot be undone. Reward sharing is still available.");
+  expect(screen.queryByRole("button", { name: /Resign as a validator|Revoke the resignation|Change a validator key/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Declare the reward share" }));
+  expect(await screen.findByLabelText("Share for voters (percent)")).toBeTruthy();
+  expect(log).not.toContain("id_draft_sign");
+});
+
+test("a tracked permanently resigned validator cannot declare a share", async () => {
+  screenFor({ identity: asValidator, props: { status: "resigned-permanent", account: accountOperations, canSign: false } });
+  await screen.findByText(/tracked only/);
+  expect(screen.queryByRole("button", { name: "Declare the reward share" })).toBeNull();
+});
 
 test("changing a validator key is not offered; the plain sentence stands in its place, and register, resign and revoke remain", async () => {
   screenFor({ identity: asValidator, props: { status: "active", account: accountOperations } });
