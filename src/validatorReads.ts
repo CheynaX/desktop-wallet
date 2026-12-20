@@ -177,7 +177,10 @@ function endlessList(why: string, details: Json = {}): never {
  * first entry of each name is kept.
  *
  * The relay shows attestations for the current and previous rounds. A rank inside the seat limit need not be an actual
- * seat when finality is enforced.
+ * seat when finality is enforced. When the relay gives its own `vote_offline` verdict (api.md 4.14), that verdict
+ * decides the flag: an absent attestation alone cannot predict refusal, because the relay keeps attestations for
+ * five rounds and a recent block also counts. The attestation and seat reads below are only the fallback for a
+ * relay that does not send the field.
  */
 export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
   const candidates: VoteCandidate[] = [];
@@ -200,6 +203,10 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
       if (!/^[a-z]{1,20}$/.test(name)) bad("validator name");
       const candidate: VoteCandidate = { name, address: address(item["address"], "validator address") };
       candidates.push(candidate);
+      if (typeof item["vote_offline"] === "boolean") {
+        candidate.noAttestation = item["vote_offline"];
+        continue;
+      }
       const ranking = isRecord(item["ranking"]) ? item["ranking"] : {};
       const round = ranking["round"];
       const attested = isRecord(item["attestation"]) ? item["attestation"]["round"] : null;

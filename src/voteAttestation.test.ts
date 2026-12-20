@@ -72,6 +72,26 @@ test.each([{ enforced: false }, new Error("Unavailable")])("ranking is the fallb
   expect(validators.map(item => item.noAttestation)).toEqual([true, false]);
 });
 
+test("the relay's vote_offline verdict decides the flag when present, over the attestation", async () => {
+  const row = (name: string, voteOffline: boolean | undefined, round?: number) => ({
+    name, address: name, status: "active", ranking: { round: 12, seated: true },
+    attestation: round == null ? null : { round, software_version: "1.0" },
+    ...(voteOffline === undefined ? {} : { vote_offline: voteOffline }),
+  });
+  const { post, calls } = replay({
+    "/validator/list": { validators: [
+      row("alder", false),        // seated, no attestation shown, relay says online: not flagged
+      row("birch", true, 12),     // attested this round, relay says offline: flagged
+      row("cedar", undefined),    // no verdict: attestation fallback still applies
+    ] },
+    "/finality/validator": { enforced: true, eligible: true, seated: true, pending_change: null },
+  });
+  const validators = await readVotingValidators(new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post));
+  expect(validators.map(item => item.noAttestation)).toEqual([false, true, true]);
+  // Only the fallback row needs the seat read.
+  expect(calls.filter(call => call.route === "/finality/validator")).toHaveLength(1);
+});
+
 const attested = (name: string) => ({ name, address: name, status: "active", ranking: { round: 12, seated: false }, attestation: { round: 12, software_version: "1.0" } });
 const nameAt = (index: number) => [1000, 100, 10, 1].map(unit => "abcdefghij"[Math.floor(index / unit) % 10]).join("");
 const readerFor = (post: ReturnType<typeof replay>["post"]) => new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post);
