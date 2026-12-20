@@ -1586,7 +1586,7 @@ fn start_over_in(dir: &Path, state_file: &Path, stamp: &str) -> Result<String, S
 
 /// The keystores no account of the current `app-state.json` points to. Locked v3 profiles keep
 /// their wallet lists encrypted, so their keystore folders are skipped while they remain in the
-/// index. A file that is refused names none, so then every keystore is listed.
+/// index. Set a refused file aside before listing unused keystores.
 #[tauri::command]
 fn list_orphan_keystores(
     app: tauri::AppHandle,
@@ -1594,33 +1594,35 @@ fn list_orphan_keystores(
     vault: tauri::State<'_, ProfileVault>,
 ) -> Result<Vec<OrphanKeystore>, String> {
     let _guard = keystore_guard(&lock)?;
-    let (referenced, skip_profiles) = match read_index(&state_path(&app)?) {
-        Ok(index) => {
-            let mut referenced: HashSet<(String, String)> = index
-                .legacy_profiles
+    let index = read_index(&state_path(&app)?)?;
+    let session = lock_vault_session(&vault.0);
+    unused_keystores(&keystore_root(&app)?, &index, session.unlocked.as_ref())
+}
+
+fn unused_keystores(
+    root: &Path,
+    index: &AppIndexV3,
+    active: Option<&UnlockedVault>,
+) -> Result<Vec<OrphanKeystore>, String> {
+    let mut referenced: HashSet<(String, String)> = index
+        .legacy_profiles
+        .iter()
+        .flat_map(|profile| {
+            profile
+                .wallets
                 .iter()
-                .flat_map(|profile| {
-                    profile
-                        .wallets
-                        .iter()
-                        .map(|wallet| (profile.id.clone(), wallet.id.clone()))
-                })
-                .collect();
-            let mut skip: HashSet<String> = index.profiles.iter().map(|p| p.id.clone()).collect();
-            let session = lock_vault_session(&vault.0);
-            if let Some(unlocked) = &session.unlocked {
-                if skip.remove(&unlocked.profile_id) {
-                    for wallet_id in &unlocked.wallet_ids {
-                        referenced.insert((unlocked.profile_id.clone(), wallet_id.clone()));
-                    }
-                }
+                .map(|wallet| (profile.id.clone(), wallet.id.clone()))
+        })
+        .collect();
+    let mut skip: HashSet<String> = index.profiles.iter().map(|p| p.id.clone()).collect();
+    if let Some(unlocked) = active {
+        if skip.remove(&unlocked.profile_id) {
+            for wallet_id in &unlocked.wallet_ids {
+                referenced.insert((unlocked.profile_id.clone(), wallet_id.clone()));
             }
-            drop(session);
-            (referenced, skip)
         }
-        Err(_) => (HashSet::new(), HashSet::new()),
-    };
-    find_orphan_keystores_excluding(&keystore_root(&app)?, &referenced, &skip_profiles)
+    }
+    find_orphan_keystores_excluding(root, &referenced, &skip)
 }
 
 /// The request headers a node request may carry, in lower case: the ones the SDK sends to a relay.
@@ -5651,6 +5653,124 @@ async fn vault_unlock_legacy_wallet(
     Ok(info)
 }
 
+/// Use the same UTF-8 byte array as the saved-wallet phrase screen.
+struct OrphanWords(tauri_plugin_iceroot::Zeroizing<Vec<u8>>);
+
+impl Serialize for OrphanWords {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter())
+    }
+}
+
+fn open_unused_keystore(
+    text: &str,
+    password: tauri_plugin_iceroot::Secret,
+) -> iceroot_sdk_bindings::Result<OrphanWords> {
+    use iceroot_sdk_bindings::{id::wallet, keystore::keystore_decrypt};
+    let policy = wallet::Policy::DESKTOP;
+    let (bytes, _) = wallet::checked(policy, text)?;
+    let mnemonic = keystore_decrypt(
+        &bytes,
+        &mut password.copy_bytes(),
+        Some(policy.ceiling_kib()),
+    )?;
+    Ok(OrphanWords(tauri_plugin_iceroot::Zeroizing::new(
+        mnemonic.phrase().as_bytes().to_vec(),
+    )))
+}
+
+fn reveal_orphan_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    generation: u64,
+    item: OrphanKeystore,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<OrphanWords, VaultError> {
+    if !validate_id(&item.profile_id) || !validate_id(&item.wallet_id) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID.",
+        ));
+    }
+    // Serialize attempts for this screen. A lock can still cancel a pending reveal.
+    let _guard = persistence_guard(lock)?;
+    let key = format!("orphan/{}/{}", item.profile_id, item.wallet_id);
+    {
+        let session = lock_vault_session(vault);
+        if session.generation != generation || session.unlocked.is_some() {
+            return Err(VaultError::vault_locked());
+        }
+        session.check_backoff(&key, Instant::now())?;
+    }
+    let index = read_index(&data_dir.join(STATE_FILE_NAME)).map_err(|_| {
+        VaultError::io_error("Set the old wallet data aside before opening an unused keystore.")
+    })?;
+    if !unused_keystores(ks_root, &index, None)
+        .map_err(VaultError::io_error)?
+        .contains(&item)
+    {
+        return Err(VaultError::keystore_missing());
+    }
+    let text = read_keystore(ks_root, &item.profile_id, &item.wallet_id)
+        .map_err(VaultError::io_error)?
+        .ok_or_else(VaultError::keystore_missing)?;
+    let result = open_unused_keystore(&text, password);
+    let mut session = lock_vault_session(vault);
+    if session.generation != generation || session.unlocked.is_some() {
+        return Err(VaultError::vault_locked());
+    }
+    match result {
+        Ok(words) => {
+            session.clear_failures(&key);
+            Ok(words)
+        }
+        Err(error) if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") => {
+            session.record_failure(&key, Instant::now());
+            Err(VaultError::new(
+                "WrongPasswordOrCorrupt",
+                "The password is wrong, or this keystore is damaged.",
+            ))
+        }
+        Err(error) => Err(VaultError::from_plugin(error.into())),
+    }
+}
+
+#[tauri::command]
+async fn reveal_orphan_keystore_phrase(
+    app: tauri::AppHandle,
+    profile_id: String,
+    wallet_id: String,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<OrphanWords, VaultError> {
+    let data = app_data_dir_of(&app)?;
+    let root = app_keystore_root_of(&app)?;
+    let vault = Arc::clone(&app.state::<ProfileVault>().0);
+    let generation = lock_vault_session(&vault).generation;
+    let item = OrphanKeystore {
+        profile_id,
+        wallet_id,
+    };
+    let delivery = Arc::clone(&vault);
+    let words = tauri::async_runtime::spawn_blocking(move || {
+        reveal_orphan_in(
+            &data,
+            &root,
+            &app.state::<PersistenceLock>(),
+            &vault,
+            generation,
+            item,
+            password,
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Opening the unused keystore was interrupted."))??;
+    if lock_vault_session(&delivery).generation != generation {
+        return Err(VaultError::vault_locked());
+    }
+    Ok(words)
+}
+
 #[tauri::command]
 async fn vault_reveal_phrase(
     webview: tauri::Webview,
@@ -6124,6 +6244,7 @@ pub fn run() {
             remove_all_keystores,
             start_over,
             list_orphan_keystores,
+            reveal_orphan_keystore_phrase,
             node_request,
             sign_validator_portal,
             swap_relay,
@@ -9194,6 +9315,94 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].transaction_id, another.transaction_id);
         assert_eq!(active.swap_receipts[0].taker, second);
+    }
+
+    #[test]
+    fn unused_keystore_requires_its_password_after_start_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let sealed = tauri_plugin_iceroot::seal_typed_for_profile(
+            &pq_profile_json(&user_profile(PROFILE_ID).network).unwrap(),
+            secret_of(TEST_PHRASE_A),
+            tauri_plugin_iceroot::Zeroizing::new(PASSWORD.as_bytes().to_vec()),
+        )
+        .unwrap();
+        write_keystore(root, PROFILE_ID, "signing", &sealed.keystore).unwrap();
+        let index = root.join(STATE_FILE_NAME);
+        let reveal = |password: &str| {
+            reveal_orphan_in(
+                root,
+                root,
+                &lock,
+                &vault,
+                0,
+                OrphanKeystore {
+                    profile_id: PROFILE_ID.into(),
+                    wallet_id: "signing".into(),
+                },
+                secret_of(password),
+            )
+        };
+
+        fs::write(&index, b"unreadable").unwrap();
+        assert!(reveal(PASSWORD).is_err());
+        start_over_in(root, &index, "20261219T000000Z").unwrap();
+        let words = reveal(PASSWORD).unwrap();
+        assert_eq!(
+            serde_json::to_value(&words).unwrap(),
+            json!(TEST_PHRASE_A.as_bytes())
+        );
+        drop(words);
+        for _ in 1..BACKOFF_THRESHOLD {
+            lock_vault_session(&vault).record_failure("orphan/savings/signing", Instant::now());
+        }
+        assert_eq!(
+            reveal("different password").err().unwrap().code,
+            "WrongPasswordOrCorrupt"
+        );
+        assert_eq!(reveal(PASSWORD).err().unwrap().code, "TooManyAttempts");
+    }
+
+    #[test]
+    fn unused_keystore_excludes_saved_wallets_invalid_ids_and_late_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let reason = |profile: &str, wallet: &str| {
+            reveal_orphan_in(
+                dir,
+                dir,
+                &lock,
+                &vault,
+                0,
+                OrphanKeystore {
+                    profile_id: profile.into(),
+                    wallet_id: wallet.into(),
+                },
+                secret_of(PASSWORD),
+            )
+            .err()
+            .unwrap()
+            .code
+        };
+        assert_eq!(reason("../", "w1"), "InvalidArgument");
+        assert_eq!(reason(PROFILE_ID, "bad/id"), "InvalidArgument");
+        assert_eq!(reason(PROFILE_ID, "w1"), "KeystoreMissing");
+        write_keystore(dir, PROFILE_ID, "w1", &keystore_text("Aa")).unwrap();
+        let index = dir.join(STATE_FILE_NAME);
+        fs::write(&index, fixture("app-state.json")).unwrap();
+        assert_eq!(reason(PROFILE_ID, "w1"), "KeystoreMissing");
+        let legacy = AppIndexV3 {
+            legacy_profiles: vec![profile_with_wallets(PROFILE_ID)],
+            ..Default::default()
+        };
+        write_index_file(&index, &legacy).unwrap();
+        assert_eq!(reason(PROFILE_ID, "w1"), "KeystoreMissing");
+        lock_vault_session(&vault).lock_now();
+        assert_eq!(reason(PROFILE_ID, "w1"), "VaultLocked");
     }
 
     #[test]
