@@ -88,19 +88,19 @@ test("missed slots, voters and rewards page in both directions and earlier round
   ] as const) {
     await page.getByRole("button", { name: section, exact: true }).click();
     const rows = page.getByRole("table", { name: caption }).locator("tbody tr");
-    const older = page.getByRole("button", { name: "Older", exact: true });
-    const newer = page.getByRole("button", { name: "Newer", exact: true });
+    const next = page.getByRole("button", { name: section === "Voters" ? "Next" : "Older", exact: true });
+    const previous = page.getByRole("button", { name: section === "Voters" ? "Previous" : "Newer", exact: true });
     const top = rows.first().locator("th, td").first();
     await expect(top).toHaveText(prefix + "100");
-    await expect(newer).toBeDisabled();
-    await older.click();
+    await expect(previous).toBeDisabled();
+    await next.click();
     await expect(top).toHaveText(prefix + "75");
     await expect(rows).toHaveCount(25);
-    await older.click();
+    await next.click();
     await expect(top).toHaveText(prefix + "50");
     await expect(rows).toHaveCount(1);
-    await expect(older).toBeDisabled();
-    await newer.click();
+    await expect(next).toBeDisabled();
+    await previous.click();
     await expect(top).toHaveText(prefix + "75");
   }
   await page.getByRole("button", { name: "Ranking history", exact: true }).click();

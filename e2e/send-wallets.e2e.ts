@@ -214,7 +214,7 @@ for (const token of ["ROOT", "GOLD"]) {
     holder = transfer.tracked;
     await review.click();
     await expect(facts.locator(".recipient-resolution")).toHaveText("genesisbr → " + holder);
-    const alert = page.getByRole("alert").filter({ hasText: "genesisbr changed hands" });
+    const alert = page.getByRole("alert").filter({ hasText: "The registered owner of genesisbr has changed." });
     await expect(alert).toContainText(transfer.other);
     await expect(alert).toContainText(holder);
     await expect(sign).toBeDisabled();
