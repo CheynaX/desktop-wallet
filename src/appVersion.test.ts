@@ -51,3 +51,16 @@ test("serde_json stays at or above 1.0.157 in both Cargo.toml and Cargo.lock", (
     expect(version === "1.0.157" || isNewerVersion(version, "1.0.157"), version).toBe(true);
   }
 });
+
+// Check nested copies too. Vite 8 delegates module resolution to Rolldown.
+test.each([
+  ["vite", "8.3.7"],
+  ["rolldown", "1.2.18"]
+])("the lockfile keeps %s at %s or later", (name, minimum) => {
+  const { packages }: { packages: Record<string, { version: string }> } = JSON.parse(read("package-lock.json"));
+  const entries = Object.entries(packages).filter(([path]) => `/${path}`.endsWith(`/node_modules/${name}`));
+  expect(entries.length).toBeGreaterThan(0);
+  for (const [path, { version }] of entries) {
+    expect(version === minimum || isNewerVersion(version, minimum), path).toBe(true);
+  }
+});
