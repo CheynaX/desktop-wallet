@@ -456,7 +456,7 @@
     ".github/workflows/cla.yml": "4d23b9d0124043466c9aee38e94e09e7f89f90f506e8c65903a281132bf7e38b",
     ".github/workflows/linux-upgrade.yml": "80bfa3a0a5118d2dfe1058f20bbbec5ddfa0805acfc7b178a06d9e661c1edbba",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
-    "package-lock.json": "3823cebcdeae50741eb3d7a13dc9a1ba3c97cc75f4ecf3b21ca8c7323bebba0f",
+    "package-lock.json": "a567c3adddb3e25c1e46198b496f2b07e211817fccd503f331d7efe2c2e71267",
     "src-tauri/Cargo.lock": "dd1e312925b1fd02f8fe8d3ccef10f5251761ba4d79639a11085dd91165960a7",
     "src-tauri/tests/all_transaction_types_live.rs": "0cd7b89f484b86101c179e0f3464ba0acf0fd9f96754b4b0b0e1a269b53a0930",
     "src-tauri/tests/native_flow.rs": "1c7a2123d86ae51f8fbba54e4656c43bff5c36c5433e4f7ab44cb056276fe341",

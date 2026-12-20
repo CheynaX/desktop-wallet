@@ -52,10 +52,11 @@ test("serde_json stays at or above 1.0.157 in both Cargo.toml and Cargo.lock", (
   }
 });
 
-// Check nested copies too. Vite 8 delegates module resolution to Rolldown.
+// Check nested copies too. Vite uses Rolldown and jsdom uses Undici.
 test.each([
   ["vite", "8.3.7"],
-  ["rolldown", "1.2.18"]
+  ["rolldown", "1.2.18"],
+  ["undici", "7.30.1"]
 ])("the lockfile keeps %s at %s or later", (name, minimum) => {
   const { packages }: { packages: Record<string, { version: string }> } = JSON.parse(read("package-lock.json"));
   const entries = Object.entries(packages).filter(([path]) => `/${path}`.endsWith(`/node_modules/${name}`));
