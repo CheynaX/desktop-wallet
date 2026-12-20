@@ -246,7 +246,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
         const limit = Math.min(options.limit ?? 100, 100);
         const number = Math.max(1, options.page ?? 1);
         const result = await reader.validators((number - 1) * limit, limit);
-        return page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset);
+        return { ...page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset), block: result.block };
       },
     },
     get height() { return BigInt(state.status.height); },

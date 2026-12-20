@@ -169,6 +169,11 @@ function blockIdentifier(value: unknown, what: string): { height: number; hash: 
   return { height: count(entry["index"], `${what}.index`), hash: hash(entry["hash"], `${what}.hash`) };
 }
 
+function directoryBlock(answer: Json): string {
+  const { height, hash } = blockIdentifier(answer["block_identifier"], "block_identifier");
+  return `${height}:${hash}`;
+}
+
 /** The chain as `/network/configuration` describes it. */
 export type ChainConfiguration = {
   readonly chainId: number;
@@ -313,7 +318,7 @@ export type ValidatorEntry = {
   readonly voters: number;
   readonly softwareVersion: string | null;
 };
-export type ValidatorPage = { readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
+export type ValidatorPage = { readonly block?: string; readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
 
 const ROOT_ASSET = "0".repeat(64);
 
@@ -548,7 +553,28 @@ export class HeartwoodReader {
         softwareVersion: typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
       };
     });
-    return { validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+    // Older relays can still supply registration data without a usable block identifier.
+    let block: string | undefined;
+    try { block = directoryBlock(answer); } catch { /* Leave seat information unavailable. */ }
+    return { block, validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+  }
+
+  /** The actual seat holders at the directory's block, including any awaiting replacement. */
+  async roundValidators(block: string): Promise<ReadonlyMap<string, string>> {
+    const answer = await this.#ask(this.target.relay, "/round/validators");
+    const rows = list(answer["validators"], "validators");
+    if (directoryBlock(answer) !== block || count(answer["seats"], "seats") !== rows.length) bad("round validators");
+    const roster = new Map<string, string>();
+    const names = new Set<string>();
+    for (const row of rows) {
+      const seat = rec(row, "validators[]");
+      const address = text(seat["address"], "address");
+      const name = text(seat["name"], "name");
+      if (!address || !name || roster.has(address) || names.has(name)) bad("round validator");
+      roster.set(address, name);
+      names.add(name);
+    }
+    return roster;
   }
 }
 

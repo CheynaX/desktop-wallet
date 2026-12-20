@@ -16,6 +16,8 @@ export type AssetId = string & { readonly __assetId: true };
 
 /** One page of a listing. */
 export interface Page<T> {
+  /** Block identity when the listing can be matched to another read at the same tip. */
+  readonly block?: string;
   /** The items of this page, in the node's order. */
   readonly items: readonly T[];
   /** The page number, starting at 1. */

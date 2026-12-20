@@ -27,7 +27,8 @@ function voteNotice(candidate: Candidate) {
 }
 
 type SortKey = "rank" | "name" | "status" | "weight" | "blocks" | "production" | "voters" | "relative";
-type Filter = "all" | ValidatorStatus;
+type Filter = "all" | "seated" | ValidatorStatus;
+export type Seating = { seated: ReadonlySet<string>; standby: ReadonlySet<string> };
 type Choice = {
   names: readonly string[];
   change?: (names: string[]) => void;
@@ -36,6 +37,7 @@ type Choice = {
 };
 type Props = {
   directory: readonly ValidatorInfo[];
+  seating?: Seating | null;
   net?: Network;
   /** When editing, the relay's voting list alone determines who may be selected. */
   candidates?: readonly Candidate[];
@@ -80,9 +82,10 @@ function Production({ info }: { info: ValidatorInfo }) {
 
 const relativeLabel = "Vote weight as a percentage of the largest vote weight in the directory";
 
-export function ValidatorTable({ directory, net, candidates, current, choice, hideBalances, actions }: Props) {
+export function ValidatorTable({ directory, seating, net, candidates, current, choice, hideBalances, actions }: Props) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
+  const [requestedFilter, setFilter] = useState<Filter>("all");
+  const filter = !choice && !seating && (requestedFilter === "seated" || requestedFilter === "standby") ? "all" : requestedFilter;
   const [onlySelected, setOnlySelected] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "rank", descending: false });
   const [compact, setCompact] = useState(!choice);
@@ -133,9 +136,10 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
   const selected = useMemo(() => new Set(choice?.names), [choice?.names]);
   const needle = query.trim().toLowerCase();
   const filtered = useMemo(() => {
+    const members = !choice && (filter === "seated" || filter === "standby") ? seating?.[filter] : undefined;
     const list = rows.filter(row =>
       (!onlySelected || selected.has(row.name)) &&
-      (filter === "all" || filter === row.info?.status) &&
+      (members ? members.has(row.address) : filter === "all" || filter === row.info?.status) &&
       (!needle || row.name.toLowerCase().includes(needle) || row.address.toLowerCase().includes(needle)));
     // Rank is optional. Unknown values stay last in both directions.
     if ((sort.key === "weight" || sort.key === "relative") && hideBalances) return list;
@@ -145,7 +149,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       if (left == null || right == null) return Number(left == null) - Number(right == null);
       return (left === right ? 0 : left < right ? -1 : 1) * (sort.descending ? -1 : 1);
     });
-  }, [rows, filter, needle, selected, onlySelected, sort, hideBalances]);
+  }, [rows, filter, needle, selected, onlySelected, sort, hideBalances, choice, seating]);
   // The status reports activeValidators in force at the tip, including after a milestone change.
   const seats = net && heartwoodOf(net)?.status.seats;
   const size = seats || Math.max(rows.length, 1);
@@ -191,9 +195,9 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
     setFilter(value);
     setPage(1);
   }
-  function tab(text: string, value: Filter, count: number, picked = false) {
+  function tab(text: string, value: Filter, count: number | undefined, picked = false) {
     return <button type="button" aria-pressed={picked ? onlySelected : !onlySelected && filter === value}
-      onClick={() => chooseFilter(value, picked)}>{text}<small>{count}</small></button>;
+      disabled={count === undefined} onClick={() => chooseFilter(value, picked)}>{text} <small>{count ?? "—"}</small></button>;
   }
   function heading(key: SortKey, title: string) {
     const disabled = (key === "weight" || key === "relative") && hideBalances;
@@ -217,7 +221,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           {tab("All validators", "all", rows.length)}
           {choice ? tab("Selected", "all", selected.size, true) : <>
             {tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
-            {tab("Standby", "standby", rows.filter(row => row.info?.status === "standby").length)}
+            {tab("Seated", "seated", seating?.seated.size)}
+            {tab("Standby", "standby", seating?.standby.size)}
           </>}
         </div>
         <div className="vt-search-tools">
@@ -231,7 +236,9 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           <label className="vt-filter"><ListFilter size={16} aria-hidden="true" />
             <select aria-label="Filter validators by status" value={filter} onChange={event => chooseFilter(event.target.value as Filter, onlySelected)}>
               <option value="all">Filters</option>
-              {Object.entries(STATUS_WORDS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+              {!choice && <option value="seated" disabled={!seating}>Seated</option>}
+              {Object.entries(STATUS_WORDS).map(([status, label]) =>
+                <option key={status} value={status} disabled={!choice && status === "standby" && !seating}>{label}</option>)}
             </select>
           </label>
           <button type="button" className="vt-density" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
