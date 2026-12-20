@@ -3,6 +3,7 @@ import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "./chainTypes";
 import { WalletGovernance } from "./GovernancePage";
+import { accountDetails } from "./heartwoodNetwork";
 import { formatShare, shortAddress } from "./WalletPages";
 import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
@@ -182,4 +183,29 @@ test("a relay without slot counters shows real voters and relative weight, with 
   rerender(<WalletGovernance {...props} hideBalances />);
   expect(screen.queryByText("25.00%")).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Vs. highest" }).disabled).toBe(true);
+});
+
+test("the voting hint applies to an active validator and disappears after permanent resignation", async () => {
+  const { wallet, data } = await trackedWallet();
+  const selected = { ...wallet, kind: "phrase" as const };
+  const view = data.wallets[0];
+  const page = (status: ValidatorStatus, listed: ValidatorStatus = status) => {
+    const heartwood = { ...accountDetails(view.info), validatorName: "alder", everValidator: true, canVote: status === "resigned-permanent" };
+    const info = { ...view.info, validatorName: "alder", heartwood };
+    return <WalletGovernance net={net} selected={selected} selectedWalletId={selected.id}
+      onSelectWallet={() => {}} onVote={() => {}} data={{ ...data,
+        wallets: [{ ...view, info }],
+        validators: [{ ...data.validators[0], name: "alder", address: wallet.address, status: listed }],
+      }} />;
+  };
+  const { rerender } = render(page("active"));
+  expect(screen.getByText("Validators vote from a separate wallet.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Go to voting" })).toBeNull();
+  // A directory refresh may lag behind the account read.
+  rerender(page("resigned-permanent", "active"));
+  expect(screen.getByRole("button", { name: "Go to voting" })).toBeTruthy();
+  expect(screen.queryByText("Validators vote from a separate wallet.")).toBeNull();
+  rerender(page("resigned-permanent"));
+  expect(screen.getByRole("button", { name: "Go to voting" })).toBeTruthy();
+  expect(screen.queryByText("Validators vote from a separate wallet.")).toBeNull();
 });

@@ -1,8 +1,15 @@
 import { ArrowRight } from "lucide-react";
+import type { AccountInfo } from "./chainTypes";
 import { canVote } from "./heartwoodNetwork";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 import { ValidatorTable } from "./ValidatorTable";
+
+export function ValidatorVotingHint({ data, info }: { data: WalletPageProps["data"]; info: AccountInfo }) {
+  if (!info.validatorName || canVote(info)) return null;
+  if (data.validators.some(item => item.address === info.address && item.status === "resigned-permanent")) return null;
+  return <p className="flow-note">Validators vote from a separate wallet.</p>;
+}
 
 /** Read-only network directory. Registered and seated are different on this network. */
 export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void; directoryOnly?: boolean }) {
@@ -16,6 +23,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
       <div><dt>Registered</dt><dd>{registered}</dd></div>
       <div><dt>On standby</dt><dd>{standby}</dd></div>
     </dl>
+    {selected?.kind === "phrase" && view && onVote && <ValidatorVotingHint data={data} info={view.info} />}
     <ValidatorTable key={props.selectedWalletId} net={net} directory={data.validators} current={view?.info.vote}
       hideBalances={props.hideBalances}
       actions={selected?.kind === "phrase" && view && canVote(view.info) && onVote &&

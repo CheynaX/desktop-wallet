@@ -19,6 +19,7 @@ import { anyOpen, lockAll, subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { holdKey, isHeld } from "./test/openKey";
 import type { NetworkSetting } from "./network";
+import { accountDetails } from "./heartwoodNetwork";
 import { PqError } from "./pqKeys";
 import { parseUserProfile, type UserProfile, type WalletReference } from "./storage";
 import { formatAmount, loadWalletData } from "./walletData";
@@ -826,6 +827,8 @@ test("Profile shows the selected wallet's validator, and nothing while a failed 
   heldIsValidator(live, validator.name);
   report(blockEvent());
   const detail = await openWalletActions("Main");
+  expect(await detail.findByText("Validators vote from a separate wallet.")).toBeTruthy();
+  expect(detail.queryByRole("button", { name: "Start voting" })).toBeNull();
   expect(await detail.findByRole("button", { name: "Validator dashboard" })).toBeTruthy();
   fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
   await screen.findByRole("heading", { name: "Validator profile", level: 1 });
@@ -1170,7 +1173,12 @@ function groupItems(name: string): (string | null)[] {
 function heldIsValidator(on: Network, name: string) {
   const [held] = recordedAddresses();
   const get = on.accounts.get.bind(on.accounts);
-  vi.spyOn(on.accounts, "get").mockImplementation(async address => { const info = await get(address); return address === held ? { ...info, validatorName: name } : info; });
+  vi.spyOn(on.accounts, "get").mockImplementation(async address => {
+    const info = await get(address);
+    if (address !== held) return info;
+    const heartwood = { ...accountDetails(info), validatorName: name, everValidator: true, canVote: false };
+    return { ...info, validatorName: name, heartwood };
+  });
   const list = on.validators.list.bind(on.validators);
   vi.spyOn(on.validators, "list").mockImplementation(async options => { const page = await list(options); return { ...page, items: page.items.map(each => each.name === name ? { ...each, address: held } : each) }; });
 }
