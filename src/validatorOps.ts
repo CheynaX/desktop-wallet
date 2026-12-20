@@ -212,16 +212,18 @@ const REFUSALS: Readonly<Record<string, string | ((what: ValidatorWhat) => strin
   already_permanently_resigned: "This validator has already resigned for good.",
   resignation_irrevocable: "A permanent resignation cannot be undone.",
   already_temporarily_resigned: "This validator has already resigned for now.",
+  validator_offline: "The relay has not received your validator’s attestation. Run the forger and try again later.",
   revoke_too_early: "A resignation can be revoked only after the network's revoke delay (106 blocks). Try again later.",
   not_resigned: "This validator has not resigned, so there is nothing to revoke.",
   too_few_validators: "The network needs at least 53 active validators, so this validator cannot resign now.",
   multisig_account: "This account is a multisig account and cannot do this here."
 };
 
-/** The refusal codes of the node that make a signed validator transaction stale for good: it must be made again. */
-export function validatorRefusal(reason: unknown): string | undefined {
+/** A known refusal returns to the form for a fresh review. */
+export function validatorRefusal(reason: unknown, operation?: "register" | ResignKind): string | undefined {
   if (!(reason instanceof PqError) || reason.code !== "NotSent") return undefined;
   const code = reason.details["refusal"];
+  if (code === "validator_offline" && operation !== "revoke") return undefined;
   return typeof code === "string" && Object.hasOwn(REFUSALS, code) ? code : undefined;
 }
 

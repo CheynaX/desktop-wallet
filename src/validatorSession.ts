@@ -262,7 +262,7 @@ export class ValidatorSession {
   }
 
   #words(reason: unknown, fallback: string, operation: "register" | ResignKind): string {
-    const code = validatorRefusal(reason);
+    const code = validatorRefusal(reason, operation);
     if (code) { this.#set({ refusal: code }); return refusalSentence(code, operation, this.#ticker); }
     return keyFileText(reason) ?? pqErrorText(reason, fallback, this.#ticker);
   }
@@ -346,7 +346,7 @@ export class ValidatorSession {
       this.#signed = null;
       await done();
     } catch (reason) {
-      const refusal = validatorRefusal(reason);
+      const refusal = validatorRefusal(reason, from.operation);
       const unanswered = sendOutcomeUnknown(reason);
       // A try that got an answer (a refusal that is final for this transaction) leaves the send the wallet was tracking where it is.
       if (!sendWasAdmitted(reason) && !unanswered && unresolvedSend(address, this.#deps.pin) === id) {

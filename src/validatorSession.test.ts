@@ -335,6 +335,16 @@ describe("resignation", () => {
     expect(session.view.error).not.toMatch(/transfer/);
   });
 
+  test("a refused revoke explains how to restore the missing attestation", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
+    await session.prepareResignation("revoke");
+    await session.confirm("revoke");
+    expect(session.view.error).toBe("The relay has not received your validator’s attestation. Run the forger and try again later. Nothing was sent.");
+    expect(session.view.kept).toBe(false);
+    await session.prepareResignation("revoke");
+    expect(session.view.stage).toBe("review");
+  });
+
   test("the node's refusals are worded", async () => {
     const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("revoke_too_early"); } } });
     await session.prepareResignation("revoke");
@@ -417,6 +427,17 @@ describe("an earlier send that got no answer", () => {
     await session.confirm("temporary");
     expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
     expect(session.view.unknown).toBe(true);
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
+    expect(session.view.error).not.toContain("Nothing was sent");
+  });
+
+  test("an offline revoke does not erase uncertainty about an earlier send", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
+    await session.prepareResignation("revoke");
+    await session.confirm("revoke");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.error).toContain("Run the forger");
     expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
     expect(session.view.error).not.toContain("Nothing was sent");
   });
