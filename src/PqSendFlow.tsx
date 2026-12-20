@@ -635,7 +635,9 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         <h3>{stateText(txState)}</h3>
         <code>{sent.id}</code>
         {watchStopped && <WatchStopped onAgain={() => setWatchRound(round => round + 1)} />}
-        <p>{sent.netDebit} {symbol} left the account, fee included.</p>
+        <p>{txState.kind === "waiting"
+          ? `If included, ${sent.netDebit} ${symbol} will leave the account, fee included.`
+          : `${sent.netDebit} ${symbol} left the account, fee included.`}</p>
         <div className="flow-actions">
           <button className="button button-secondary" onClick={() => copy(sent.id, "Transaction id copied")}><Copy size={16} /> Copy id</button>
           {onActivity && <button className="button button-secondary" onClick={onActivity}>View activity <ArrowRight size={16} /></button>}

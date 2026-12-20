@@ -499,7 +499,7 @@ test("a self-payment requires the full amount and fee but only debits the fee", 
   expect([...drafts.values()][0].outputs).toEqual([{ address: OWN, amount: "100000000000000000000" }]);
   fireEvent.click(button("Sign and send"));
   const receipt = (await screen.findByText(/Waiting for a block/)).parentElement!;
-  expect(receipt.textContent).toContain("0.040375 ROOT");
+  expect(receipt.textContent).toContain("If included, 0.040375 ROOT will leave the account, fee included.");
   expect(receipt.textContent).not.toContain("100.040375 ROOT");
 });
 
@@ -693,13 +693,18 @@ test("sending: the plugin signs the confirmed draft, sends it, and the result fo
   expect(named("id_signed_submit")).toHaveLength(1);
   expect(screen.getAllByText(id).length).toBeGreaterThan(0);
   expect(onChanged).toHaveBeenCalled();
+  expect(screen.getByText("If included, 1.040375 ROOT will leave the account, fee included.")).toBeTruthy();
+  expect(screen.queryByText(/left the account/)).toBeNull();
   // The sender's history is asked for the id; first nothing, then in a block, then final.
   chain.history.mockResolvedValueOnce({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
   expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
+  expect(screen.queryByText(/If included/)).toBeNull();
   chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: true }], total: 1, nextOffset: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
   expect(await screen.findByText("In block 12, and final.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
   expect(chain.history.mock.calls[0]![0]).toBe(OWN);
   // Settled: no more reads.
   const reads = chain.history.mock.calls.length;
@@ -716,6 +721,7 @@ test("a network without finality is never called final", async () => {
   chain.history.mockResolvedValue({ entries: [{ id, height: 9, finalized: null }], total: 1, nextOffset: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   expect(await screen.findByText("In block 9. Not final: this network has no finality.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
 });
 
 test("finality that comes 14.4 minutes after inclusion is still shown; a watch that ends unsettled says so and checks again on request", async () => {
@@ -840,6 +846,20 @@ test("a failed retry after an answer that never came keeps the uncertainty, and 
   const said = (await screen.findByRole("alert")).textContent ?? "";
   expect(said).toBe("The network may already have received this transaction. Look at the activity before sending anything again.");
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
+test("a self-payment already in the pool keeps its conditional net debit until inclusion", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  behavior.submit = [() => refuse("NotSent", { refusal: "already_in_pool" })];
+  await reachReview(OWN, "100");
+  const id = [...drafts.values()][0].id;
+  fireEvent.click(button("Sign and send"));
+  expect(await screen.findByText("If included, 0.040375 ROOT will leave the account, fee included.")).toBeTruthy();
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
+  expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  expect(screen.getByText("0.040375 ROOT left the account, fee included.")).toBeTruthy();
+  expect(named("id_signed_submit")).toHaveLength(1);
 });
 
 test("a node that says it already holds the transaction admitted it: the screen follows it instead of failing", async () => {
