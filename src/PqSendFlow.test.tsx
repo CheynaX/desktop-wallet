@@ -275,7 +275,8 @@ test("Max uses the current signer, memo, fresh balance and an unsigned fixed-siz
   const facts = within(await findReview());
   expect(props.operations.balance).toHaveBeenCalledTimes(2);
   expect(signer).toHaveBeenCalledTimes(2);
-  expect(facts.getByText("249.872625000000000001 ROOT")).toBeTruthy();
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
   expect(facts.getByText(/249\.832250000000000001 ROOT · 249832250000000000001 base units/)).toBeTruthy();
   expect(named("id_draft_sign")).toHaveLength(0);
   const reviewed = [...drafts.keys()][0];
@@ -482,11 +483,65 @@ test("the review shows the id, the operation, the sender, every recipient and am
   expect(facts.getByText(/network's fee floor \(0\.040375 ROOT\)/)).toBeTruthy();
   expect(facts.getByText("7")).toBeTruthy();
   expect(facts.getByText("devnet · chain 27668")).toBeTruthy();
-  expect(facts.getByText("1.540375 ROOT")).toBeTruthy();
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("1.540375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("1.540375 ROOT");
   expect(document.body.textContent).not.toMatch(/signature|witness|signingPayload/i);
   // Nothing was signed or sent to reach the review.
   expect(named("id_draft_sign")).toHaveLength(0);
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("a self-payment requires the full amount and fee but only debits the fee", async () => {
+  const facts = within(await reachReview(OWN, "100"));
+  expect(facts.getByText("Network fee").nextElementSibling?.textContent).toMatch(/^0\.040375 ROOT/);
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("100.040375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+  expect([...drafts.values()][0].outputs).toEqual([{ address: OWN, amount: "100000000000000000000" }]);
+  fireEvent.click(button("Sign and send"));
+  const receipt = (await screen.findByText(/Waiting for a block/)).parentElement!;
+  expect(receipt.textContent).toContain("0.040375 ROOT");
+  expect(receipt.textContent).not.toContain("100.040375 ROOT");
+});
+
+test("repeated self-payments leave a single external base unit and the fee in the net debit", async () => {
+  mount();
+  fireEvent.click(button("Multiple recipients"));
+  fireEvent.click(button("Add recipient"));
+  const rows = [[OWN, "60"], [FIRST, "0.000000000000000001"], [OWN, "40"]];
+  rows.forEach(([address, amount], index) => {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value: address } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: amount } });
+  });
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("100.040375000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375000000000001 ROOT");
+  expect(facts.getAllByText(OWN)).toHaveLength(3);
+  expect(facts.getByText(FIRST)).toBeTruthy();
+  expect([...drafts.values()][0].outputs).toEqual(rows.map(([address, amount]) => ({ address, amount: parse(amount)!.baseUnits })));
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("Max to the sender still reserves the full balance before crediting the payment back", async () => {
+  render(<PqSendFlow {...sendProps()} />);
+  fill(OWN, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe("249.832250000000000001"));
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("a registered name resolving to the sender credits the same account", async () => {
+  namedSend(vi.fn(async () => OWN));
+  fill("alder", "1");
+  await screen.findByText("alder");
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("1.040375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
 });
 
 test("the review writes a hidden character of the memo as its code point and says how many bytes the memo is", async () => {
