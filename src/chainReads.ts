@@ -100,6 +100,11 @@ export type AccountRecord = {
   readonly signerJson: string;
 };
 
+/** Offers and name permissions both depend on the holder's confirmed nonce. */
+export function requireNoPending(record: Pick<AccountRecord, 'nonce' | 'mempoolNonce'>, action: 'Make the offer' | 'Give the permission') {
+  if (record.mempoolNonce !== record.nonce) throw new Error(`You have a transaction waiting to confirm. ${action} once it is in a block.`);
+}
+
 /** The account's record: nonces and how it authenticates (`/account/details`). */
 export async function readAccountRecord(reader: HeartwoodReader, address: string): Promise<AccountRecord> {
   const answer = await ask(reader, 'relay', '/account/details', { account_identifier: { address } });
