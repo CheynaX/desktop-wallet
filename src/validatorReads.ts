@@ -175,7 +175,7 @@ export async function readVotingIdentity(reader: HeartwoodReader, address: strin
   return { vote, canVote: accountAllowsVoting(details, address) };
 }
 
-export type VoteCandidate = { name: string; address: string; noAttestation?: boolean };
+export type VoteCandidate = { name: string; address: string; voteOffline?: boolean; noAttestation?: boolean };
 
 /** The page size of the voting list read: the relay's largest. */
 const VOTING_PAGE = 100;
@@ -193,8 +193,8 @@ function endlessList(why: string, details: Json = {}): never {
  * `MAX_VOTING` validators are each refused, so a relay cannot keep the read going (at most 21 pages are asked for). The
  * first entry of each name is kept.
  *
- * The relay shows attestations for the current and previous rounds. A rank inside the seat limit need not be an actual
- * seat when finality is enforced.
+ * Use the receiving relay's verdict for each validator (api.md 4.14). Its pool can count activity outside
+ * the displayed attestation window. Only fall back to seat and attestation data without a boolean verdict.
  */
 export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
   const candidates: VoteCandidate[] = [];
@@ -217,6 +217,11 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
       if (!/^[a-z]{1,20}$/.test(name)) bad("validator name");
       const candidate: VoteCandidate = { name, address: address(item["address"], "validator address") };
       candidates.push(candidate);
+      const offline = item["vote_offline"];
+      if (typeof offline === "boolean") {
+        candidate.voteOffline = offline;
+        continue;
+      }
       const ranking = isRecord(item["ranking"]) ? item["ranking"] : {};
       const round = ranking["round"];
       const attested = isRecord(item["attestation"]) ? item["attestation"]["round"] : null;

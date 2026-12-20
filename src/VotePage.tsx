@@ -8,7 +8,7 @@ import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { VoteEntries, WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorTable } from "./ValidatorTable";
-import { refusedVote } from "./voteAttestation";
+import { refusedVote, voteBlocked } from "./voteAttestation";
 import { VoteAlert } from "./VoteReview";
 import { formatAmount, safeText } from "./walletData";
 import "./wallet-operations.css";
@@ -86,7 +86,7 @@ function VoteFlow(props: VotePageProps & {
   const eligible = new Set(validators.map(v => v.name));
   const current = identity.vote.filter(entry => eligible.has(entry.validator));
   const names = editing ? vote.names : current.map(entry => entry.validator);
-  const flagged = names.filter(name => validators.some(item => item.name === name && item.noAttestation));
+  const flagged = names.filter(name => validators.some(item => item.name === name && voteBlocked(item)));
   const remove = () => change(names.filter(name => !flagged.includes(name)));
 
   // Refresh only the warnings. Neither a changed list nor a failed read may
@@ -104,7 +104,11 @@ function VoteFlow(props: VotePageProps & {
       signedNames.includes(item.name) && (item.name === validator || item.address === validator));
     const latest = identified ? validators : await refresh().catch(() => validators);
     const result = refusedVote(validator, signedNames, latest);
-    setChecked(latest.map(item => result.flagged.includes(item.name) ? { ...item, noAttestation: true } : item));
+    // A named refusal takes precedence over an earlier successful check.
+    setChecked(latest.map(item => {
+      if (!result.flagged.includes(item.name)) return item;
+      return item.voteOffline === undefined ? { ...item, noAttestation: true } : { ...item, voteOffline: true };
+    }));
     return result.message;
   }
   async function recheck() {
@@ -179,7 +183,7 @@ function VoteFlow(props: VotePageProps & {
     <ValidatorTable directory={wallet?.data.validators ?? []} candidates={validators}
       net={wallet?.net} current={identity.vote} hideBalances={wallet?.hideBalances}
       choice={{ names, maximum: rules.maxEntries, change: allowed ? change : undefined,
-        warning: allowed && <VoteAlert flagged={flagged} remove={remove} /> }}
+        warning: allowed && <VoteAlert validators={validators} flagged={flagged} remove={remove} /> }}
       actions={allowed && actions} />
     <div className="vt-context">
       <p>From <strong>{safeText(props.walletName)}</strong> · Choose {minimum}–{rules.maxEntries} validators. {copy.voteHelp}</p>
