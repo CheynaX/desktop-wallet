@@ -8,7 +8,7 @@ import type { FillMax } from "./MaxAmount";
 import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
 import type { TransferEntry } from "./pqSend";
-import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, needsDifferentMember } from "./pqSentences";
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
@@ -300,7 +300,9 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
       {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
-      {view.kept
+      {view.kept && !view.unknown && view.review.kind === "transaction" && view.review.preview.kind === "multisig-register" && needsDifferentMember(view.error)
+        ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>Edit members</button></div>
+        : view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || lookAlikeOpen || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
