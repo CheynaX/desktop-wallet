@@ -61,6 +61,15 @@ test("the Linux desktop stack keeps every glib copy at 0.20.0 or later", () => {
   }
 });
 
+test("the desktop stack keeps every cookie copy at 0.18.3 or later", () => {
+  const lock = read("src-tauri/Cargo.lock").replace(/\r\n/g, "\n");
+  const versions = [...lock.matchAll(/^name = "cookie"\nversion = "([^"]+)"/gm)].map(match => match[1]!);
+  expect(versions.length).toBeGreaterThan(0);
+  for (const version of versions) {
+    expect(version === "0.18.3" || isNewerVersion(version, "0.18.3"), version).toBe(true);
+  }
+});
+
 // Check nested copies too. Vite uses Rolldown and jsdom uses Undici.
 test.each([
   ["vite", "8.3.7"],
