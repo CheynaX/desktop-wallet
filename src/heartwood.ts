@@ -669,6 +669,9 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
       const id = (typeof curMeta?.["asset_id"] === "string" ? curMeta["asset_id"] : bodyAssetId) ?? "";
       const symbol = typeof currency["symbol"] === "string" && currency["symbol"] !== "" ? currency["symbol"] : "ASSET";
       const decimals = typeof currency["decimals"] === "number" && Number.isSafeInteger(currency["decimals"]) && currency["decimals"] >= 0 ? currency["decimals"] : 0;
+      // The protocol caps decimals at 18, as readCurrency and readAsset enforce. A larger value
+      // is a bad answer: it would reach exactAmount, which pads to that many digits unbounded.
+      if (decimals > 18) bad("currency.decimals");
       if (id || symbol !== ROOT_TOKEN.symbol) asset = { id, symbol, decimals };
     } else if (bodyAssetId && !/^0+$/.test(bodyAssetId)) {
       asset = { id: bodyAssetId, symbol: "ASSET", decimals: 0 };

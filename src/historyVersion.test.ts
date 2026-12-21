@@ -162,3 +162,24 @@ test("a node swap during negotiation stops after one retry and clears the versio
   }
   expect(versions(calls)).toEqual([undefined, 1, undefined, 1]);
 });
+
+test("a history record stating asset decimals above 18 is skipped as a bad answer", () => {
+  const record = (decimals: number) => ({
+    block_identifier: { index: 7, hash: "aa".repeat(32) },
+    transaction: {
+      transaction_identifier: { hash: "bb".repeat(32) },
+      metadata: {
+        sender: "tice1sender", type_name: "TRANSFER", nonce: "1", fee: "100",
+        body: { outputs: [{ recipient: "tice1recipient", amount: "1000000" }] },
+      },
+      operations: [{
+        type: "TRANSFER", account: { address: "tice1recipient" },
+        amount: { value: "1000000", currency: { symbol: "GLD", decimals, metadata: { asset_id: "ee".repeat(32) } } },
+      }],
+    },
+  });
+  const page = readHistory({ transactions: [record(18), record(30), record(1000000)] }, "tice1recipient");
+  expect(page.entries).toHaveLength(1);
+  expect(page.entries[0].asset?.decimals).toBe(18);
+  expect(page.skipped).toBe(2);
+});
