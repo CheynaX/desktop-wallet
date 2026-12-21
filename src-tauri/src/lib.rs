@@ -6029,7 +6029,7 @@ struct SystemLock {
     disabled: bool,
     notify: Option<tauri::ipc::Channel<()>>,
     #[cfg(target_os = "linux")]
-    buses: Vec<gio::DBusConnection>,
+    subscriptions: Vec<gio::SignalSubscription>,
 }
 
 #[tauri::command]
@@ -6088,7 +6088,10 @@ fn watch_system_lock(app: &tauri::AppHandle) {
 
 #[cfg(target_os = "linux")]
 fn watch_system_lock(app: &tauri::AppHandle) {
-    use gio::glib::{variant::ObjectPath, ToVariant, Variant};
+    use gio::glib::{
+        variant::{ObjectPath, ToVariant},
+        Variant,
+    };
     use gio::{BusType, Cancellable, DBusCallFlags, DBusSignalFlags};
     const LOGIN: &str = "org.freedesktop.login1";
     const LOGIN_PATH: &str = "/org/freedesktop/login1";
@@ -6099,12 +6102,16 @@ fn watch_system_lock(app: &tauri::AppHandle) {
         let handle = app.clone();
         gio::bus_get(bus, None::<&Cancellable>, move |result| {
             let Ok(conn) = result else { return };
-            handle
-                .state::<Mutex<SystemLock>>()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .buses
-                .push(conn.clone());
+            // GIO unsubscribes when the returned handle is dropped. Keep it for the app lifetime.
+            let owner = handle.clone();
+            let keep = move |subscription| {
+                owner
+                    .state::<Mutex<SystemLock>>()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .subscriptions
+                    .push(subscription);
+            };
             if bus == BusType::Session {
                 for name in [
                     "org.freedesktop.ScreenSaver",
@@ -6112,36 +6119,36 @@ fn watch_system_lock(app: &tauri::AppHandle) {
                     "org.cinnamon.ScreenSaver",
                 ] {
                     let app = handle.clone();
-                    conn.signal_subscribe(
+                    keep(conn.subscribe_to_signal(
                         Some(name),
                         Some(name),
                         Some("ActiveChanged"),
                         None,
                         None,
                         FLAGS,
-                        move |_, _, _, _, _, args| {
-                            if args.get::<(bool,)>() == Some((true,)) {
+                        move |signal| {
+                            if signal.parameters.get::<(bool,)>() == Some((true,)) {
                                 system_lock(&app);
                             }
                         },
-                    );
+                    ));
                 }
                 return;
             }
             let app = handle.clone();
-            conn.signal_subscribe(
+            keep(conn.subscribe_to_signal(
                 Some(LOGIN),
                 Some(MANAGER_IFACE),
                 Some("PrepareForSleep"),
                 Some(LOGIN_PATH),
                 None,
                 FLAGS,
-                move |_, _, _, _, _, args| {
-                    if args.get::<(bool,)>() == Some((true,)) {
+                move |signal| {
+                    if signal.parameters.get::<(bool,)>() == Some((true,)) {
                         system_lock(&app);
                     }
                 },
-            );
+            ));
 
             // Resolve our own session, so another user locking theirs has no effect.
             let session = conn.clone();
@@ -6161,32 +6168,34 @@ fn watch_system_lock(app: &tauri::AppHandle) {
                         return;
                     };
                     let app = handle.clone();
-                    session.signal_subscribe(
+                    keep(session.subscribe_to_signal(
                         Some(LOGIN),
                         Some(SESSION),
                         Some("Lock"),
                         Some(&path),
                         None,
                         FLAGS,
-                        move |_, _, _, _, _, _| system_lock(&app),
-                    );
-                    session.signal_subscribe(
+                        move |_| system_lock(&app),
+                    ));
+                    keep(session.subscribe_to_signal(
                         Some(LOGIN),
                         Some("org.freedesktop.DBus.Properties"),
                         Some("PropertiesChanged"),
                         Some(&path),
                         Some(SESSION),
                         FLAGS,
-                        move |_, _, _, _, _, args| {
+                        move |signal| {
                             if let Some((_, changed, _)) =
-                                args.get::<(String, HashMap<String, Variant>, Vec<String>)>()
+                                signal
+                                    .parameters
+                                    .get::<(String, HashMap<String, Variant>, Vec<String>)>()
                             {
                                 if changed.get("LockedHint").and_then(Variant::get) == Some(true) {
                                     system_lock(&handle);
                                 }
                             }
                         },
-                    );
+                    ));
                 },
             );
         });

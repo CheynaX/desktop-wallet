@@ -412,33 +412,8 @@ const listAt = (value: unknown, ...path: string[]): string[] => {
 
 /** Printable ASCII, the only characters of a file pinned as its lines. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-/**
- * The build script, held here whole: it runs at compile time, before any other check could. Beside tauri-build's default
- * build it holds one Windows-only function, which prints the two link arguments that give the test programs the Common
- * Controls version 6 manifest dependency of the native dialog (see the build script's own comment).
- */
-const BUILD_RS = [
-  "fn main() {",
-  "    common_controls_for_tests();",
-  "    tauri_build::build()",
-  "}",
-  "",
-  "// On Windows the wallet's native confirmation dialog needs Common Controls version 6, which an",
-  "// application gets from its manifest. The app's own manifest comes from tauri_build and reaches the",
-  "// program only; a test program has none, and fails to start with 0xC0000139 once it links the dialog.",
-  "// So the test programs carry the same dependency: the linker writes a manifest of it, with no file.",
-  "#[cfg(not(unix))]",
-  "fn common_controls_for_tests() {",
-  "    if std::env::var(\"CARGO_CFG_TARGET_ENV\").as_deref() == Ok(\"msvc\") {",
-  "        println!(\"cargo:rustc-link-arg-tests=/MANIFEST:EMBED\");",
-  "        println!(\"cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\");",
-  "    }",
-  "}",
-  "",
-  "#[cfg(unix)]",
-  "fn common_controls_for_tests() {}",
-  "",
-];
+/** Pin the entire build script independently of the JSON pins. */
+const BUILD_RS = ["fn main() {", "    tauri_build::build()", "}", ""];
 /** The app's Rust sources: the build script, the library and the binary that calls its run(). */
 const APP_SOURCES = ["src-tauri/build.rs", "src-tauri/src/lib.rs", "src-tauri/src/main.rs"];
 /** The one finding a source may carry: main.rs clearing a variable before the runtime reads it. */
@@ -1604,7 +1579,7 @@ function capabilityProblems(file: string, capability: unknown): string[] {
 // Only the pinned platform proxy and session notification dependencies are allowed.
 const PLATFORM_DEPENDENCIES = new Map([
   [`[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]`, 'rightkit-power = "=0.1.0"'],
-  [`[target.'cfg(target_os = "linux")'.dependencies]`, 'gio = "=0.18.4"'],
+  [`[target.'cfg(target_os = "linux")'.dependencies]`, 'gio = "=0.22.11"'],
   [`[target.'cfg(target_os = "macos")'.dependencies]`, 'system-configuration = "=0.8.0"'],
   [`[target.'cfg(target_os = "windows")'.dependencies]`, 'windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectivity"] }'],
 ]);
@@ -1629,7 +1604,7 @@ const VENDORED_PATCHES: Record<string, string> = {
 };
 const CARGO_DEPENDENCY_TABLES = ["dependencies", "build-dependencies", "dev-dependencies"];
 const CARGO_PACKAGE_KEYS = ["name", "version", "description", "authors", "edition", "license", "rust-version"];
-/** tauri's default features (tauri-2.12.4 Cargo.toml); `devtools`, `test`, `unstable`, `isolation` and the rest stay off. */
+/** tauri's default features (tauri-2.13.1 Cargo.toml); `devtools`, `test`, `unstable`, `isolation` and the rest stay off. */
 const TAURI_FEATURES = ["common-controls-v6", "compression", "dbus", "dynamic-acl", "wry", "x11"];
 /** tauri's `test` feature (an empty feature: it adds no crate), for the dev-dependency of the native flow tests. */
 const TAURI_TEST_FEATURE = "test";
@@ -2545,18 +2520,10 @@ describe("the Rust sources", () => {
     expect(rustFindings(['use std::fs::{self, File};\nfn f(p: &str) { let _ = File::open(p); }'])).toEqual([]);
   });
 
-  test("build.rs runs tauri-build's default build, and beside it only the two link arguments of the Windows test manifest", () => {
-    // `tauri_build::build()` is `try_build(Attributes::default())` (tauri-build-2.7.3 src/lib.rs:634-635).
-    // `try_build` with `capabilities_path_pattern` replaces the `./capabilities/**/*` glob, `plugin()`
-    // adds an inlined plugin whose manifest replaces a crate's of the same name (src/acl.rs:408-483),
-    // and `codegen()` writes a context of its own. Any statement beside the call can print
-    // `cargo:rustc-env=TAURI_CONFIG=...`, which `generate_context!` merges over the configuration
-    // (tauri-codegen-2.7.3 src/lib.rs:85-89), or rewrite the files it reads from `OUT_DIR`. The file is
-    // held here whole, whatever the pins say. Its one other function prints `cargo:rustc-link-arg-tests`
-    // twice, on a Windows MSVC build only: `/MANIFEST:EMBED` and a `/MANIFESTDEPENDENCY` on Common Controls
-    // 6.0.0.0, which the test programs need to start once the dialog's `TaskDialogIndirect` is linked in.
-    // `-tests` reaches integration tests only, never the program or the library, which carry tauri-build's
-    // manifest (tauri-build-2.7.3 src/lib.rs:795-830, which links its resource into binaries only).
+  test("build.rs only runs the default Tauri build", () => {
+    // Extra statements could override TAURI_CONFIG or replace files used by generate_context!.
+    // tauri-build 2.8.1 links the Windows manifest to all targets, including integration tests.
+    // A second manifest would conflict with the Common Controls 6 resource from Tauri.
     expect(read("src-tauri/build.rs")).toBe(BUILD_RS.join("\n"));
     expect(read("src-tauri/build.rs")).toBe(pins.text["src-tauri/build.rs"].join("\n"));
   });
@@ -3451,8 +3418,8 @@ describe("the tree, and the structural rules", () => {
       ["tauri devtools", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", features = ["devtools"] }')],
       ["tauri-build codegen", cargo('tauri-build = { version = "=2.6.3", features = [] }', 'tauri-build = { version = "=2.6.3", features = ["codegen"] }')],
       ["autobins", cargo('rust-version = "1.88"', 'rust-version = "1.88"\nautobins = false')],
-      ["another Linux dependency", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "=0.18.4"\nextra = "1"`)],
-      ["an unpinned GIO version", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "0.18"`)],
+      ["another Linux dependency", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "=0.22.11"\nextra = "1"`)],
+      ["an unpinned GIO version", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "0.22"`)],
       ["a target table", cargo('tempfile = "3"', 'tempfile = "3"\n\n[target.\'cfg(windows)\'.dependencies]\nwindows = "0.61"')],
       ["a dotted key", cargo('tempfile = "3"', 'tempfile = "3"\nextra.path = "../extra"')],
       ["[lib] path", cargo('crate-type = ["staticlib", "cdylib", "rlib"]', 'crate-type = ["staticlib", "cdylib", "rlib"]\npath = "tests/x.rs"')],
